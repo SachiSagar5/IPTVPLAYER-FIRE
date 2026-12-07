@@ -5,11 +5,14 @@ import android.net.Uri
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDao
 import com.example.data.model.AppSettings
+import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
+import com.example.data.model.PlaylistSourceType
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
+import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -29,6 +32,8 @@ class IptvRepository(
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    private val stalkerClient = StalkerPortalClient()
 
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
     val activeMediaItems: Flow<List<MediaItemEntity>> = dao.observeActiveMediaItems()
@@ -51,6 +56,7 @@ class IptvRepository(
                 PlaylistEntity(
                     name = StarterCatalogM3u.STARTER_PLAYLIST_NAME,
                     sourceUrl = StarterCatalogM3u.STARTER_SOURCE_URL,
+                    sourceType = PlaylistSourceType.M3U,
                     isBuiltIn = true,
                     isActive = true
                 )
@@ -80,6 +86,7 @@ class IptvRepository(
                 PlaylistEntity(
                     name = displayName,
                     sourceUrl = cleanUrl,
+                    sourceType = PlaylistSourceType.M3U,
                     isBuiltIn = false,
                     isActive = true
                 )
@@ -94,6 +101,76 @@ class IptvRepository(
         }
     }
 
+    suspend fun importStalkerPortal(
+        name: String,
+        portalUrl: String,
+        rawMacAddress: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanUrl = portalUrl.trim()
+            val normalizedMac = StalkerPortalClient.normalizeMac(rawMacAddress)
+            require(StalkerPortalClient.isValidMac(normalizedMac)) {
+                "Please enter a valid MAC address (e.g., 00:1A:79:12:34:56)."
+            }
+
+            val displayName = name.trim().ifEmpty {
+                val host = Uri.parse(cleanUrl).host?.removePrefix("www.") ?: "Stalker Portal"
+                "$host (MAG)"
+            }
+
+            val playlistId = dao.insertPlaylist(
+                PlaylistEntity(
+                    name = displayName,
+                    sourceUrl = cleanUrl,
+                    sourceType = PlaylistSourceType.STALKER_PORTAL,
+                    macAddress = normalizedMac,
+                    isBuiltIn = false,
+                    isActive = true
+                )
+            )
+
+            try {
+                val syncResult = stalkerClient.syncCatalog(
+                    portalUrl = cleanUrl,
+                    macAddress = normalizedMac,
+                    playlistId = playlistId
+                )
+                dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
+                dao.replacePlaylistItems(playlistId, syncResult.items)
+                syncResult.items.size
+            } catch (e: Throwable) {
+                dao.deletePlaylist(playlistId)
+                throw e
+            }
+        }
+    }
+
+    suspend fun resolveStreamItemForPlayback(item: MediaItemEntity): Result<MediaItemEntity> =
+        withContext(Dispatchers.IO) {
+            if (!item.isStalkerDynamicLink) {
+                return@withContext Result.success(item)
+            }
+            runCatching {
+                val playlist = dao.getPlaylistById(item.playlistId)
+                    ?: return@runCatching item
+                if (playlist.sourceType != PlaylistSourceType.STALKER_PORTAL) {
+                    return@runCatching item
+                }
+                val resolvedUrl = stalkerClient.resolvePlayableStreamUrl(
+                    portalUrl = playlist.sourceUrl,
+                    macAddress = playlist.macAddress,
+                    knownEndpoint = playlist.portalEndpoint,
+                    stalkerType = item.stalkerType,
+                    cmd = item.stalkerCmd
+                )
+                if (resolvedUrl.isNotBlank()) {
+                    item.copy(streamUrl = resolvedUrl)
+                } else {
+                    item
+                }
+            }
+        }
+
     suspend fun importPlaylistFromRawText(name: String, rawText: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = rawText.trim()
@@ -103,6 +180,7 @@ class IptvRepository(
                 PlaylistEntity(
                     name = displayName,
                     sourceUrl = "local://pasted-m3u",
+                    sourceType = PlaylistSourceType.M3U,
                     isBuiltIn = false,
                     isActive = true
                 )
@@ -132,6 +210,7 @@ class IptvRepository(
                     PlaylistEntity(
                         name = displayName,
                         sourceUrl = uri.toString(),
+                        sourceType = PlaylistSourceType.M3U,
                         isBuiltIn = false,
                         isActive = true
                     )
@@ -150,11 +229,24 @@ class IptvRepository(
         runCatching {
             val playlist = dao.getPlaylistById(playlistId)
                 ?: throw IllegalStateException("Playlist not found.")
+
+            if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL) {
+                val syncResult = stalkerClient.syncCatalog(
+                    portalUrl = playlist.sourceUrl,
+                    macAddress = playlist.macAddress,
+                    playlistId = playlistId,
+                    knownEndpoint = playlist.portalEndpoint
+                )
+                dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
+                dao.replacePlaylistItems(playlistId, syncResult.items)
+                return@runCatching syncResult.items.size
+            }
+
             val body = when {
                 playlist.isBuiltIn -> StarterCatalogM3u.SAMPLE_M3U_CONTENT
                 playlist.sourceUrl.startsWith("http://", ignoreCase = true) ||
                     playlist.sourceUrl.startsWith("https://", ignoreCase = true) -> downloadM3u(playlist.sourceUrl)
-                else -> throw IllegalArgumentException("Only remote HTTP/HTTPS or built-in playlists can be refreshed.")
+                else -> throw IllegalArgumentException("Only remote M3U, Stalker Portal, or built-in playlists can be refreshed.")
             }
             val parsed = M3uParser.parse(body, playlistId)
             require(parsed.isNotEmpty()) { "Refreshed playlist contained 0 streams." }
@@ -173,7 +265,7 @@ class IptvRepository(
 
     suspend fun toggleWatchlist(item: MediaItemEntity) = withContext(Dispatchers.IO) {
         val next = !item.isInWatchlist
-        if (item.contentType == com.example.data.model.ContentType.SERIES && item.seriesName.isNotBlank()) {
+        if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
             dao.setSeriesWatchlist(item.seriesName, next)
         } else {
             dao.setWatchlist(item.id, next)

@@ -30,7 +30,7 @@ enum class AppDestination(val label: String) {
     SERIES("Series"),
     MY_LIST("My List"),
     SEARCH("Search"),
-    PLAYLISTS("M3U Links"),
+    PLAYLISTS("Sources"),
     SETTINGS("Settings")
 }
 
@@ -67,12 +67,14 @@ data class StreamFlixUiState(
     val searchTypeFilter: ContentType? = null,
     val settings: AppSettings = AppSettings(),
     val isParentalSessionUnlocked: Boolean = false,
+    val focusedSpotlightItem: MediaItemEntity? = null,
     val selectedDetailItem: MediaItemEntity? = null,
     val selectedSeriesDetail: SeriesGroup? = null,
     val activePlayerItem: MediaItemEntity? = null,
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
+    val isResolvingStream: Boolean = false,
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 )
@@ -83,12 +85,14 @@ private data class LocalInteractionState(
     val searchQuery: String = "",
     val searchTypeFilter: ContentType? = null,
     val isParentalSessionUnlocked: Boolean = false,
+    val focusedSpotlightItemId: Long? = null,
     val selectedDetailItemId: Long? = null,
     val selectedSeriesName: String? = null,
-    val activePlayerItemId: Long? = null,
+    val activePlayerItem: MediaItemEntity? = null,
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
+    val isResolvingStream: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -123,14 +127,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         val seriesEpisodes = items.filter { it.contentType == ContentType.SERIES }
         val seriesGroups = buildSeriesGroups(seriesEpisodes)
 
+        val resolvedSpotlight = local.focusedSpotlightItemId?.let { id ->
+            items.firstOrNull { it.id == id }
+        }
         val resolvedDetailItem = local.selectedDetailItemId?.let { id ->
             items.firstOrNull { it.id == id }
         }
         val resolvedSeriesDetail = local.selectedSeriesName?.let { name ->
             seriesGroups.firstOrNull { it.seriesName == name }
-        }
-        val resolvedPlayerItem = local.activePlayerItemId?.let { id ->
-            items.firstOrNull { it.id == id }
         }
 
         StreamFlixUiState(
@@ -148,12 +152,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             searchTypeFilter = local.searchTypeFilter,
             settings = settings,
             isParentalSessionUnlocked = local.isParentalSessionUnlocked,
+            focusedSpotlightItem = resolvedSpotlight,
             selectedDetailItem = resolvedDetailItem,
             selectedSeriesDetail = resolvedSeriesDetail,
-            activePlayerItem = resolvedPlayerItem,
+            activePlayerItem = local.activePlayerItem,
             externalChooserItem = local.externalChooserItem,
             pinPrompt = local.pinPrompt,
             isImportingPlaylist = local.isImportingPlaylist,
+            isResolvingStream = local.isResolvingStream,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -174,6 +180,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 currentDestination = destination,
                 selectedCategoryFilter = null,
+                focusedSpotlightItemId = null,
                 selectedDetailItemId = null,
                 selectedSeriesName = null
             )
@@ -183,8 +190,46 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun onCardFocusedForSpotlight(item: MediaItemEntity) {
+        localState.update {
+            if (it.focusedSpotlightItemId == item.id) it else it.copy(focusedSpotlightItemId = item.id)
+        }
+    }
+
+    fun handleGlobalBack(): Boolean {
+        val current = localState.value
+        return when {
+            current.pinPrompt != null -> {
+                dismissPinPrompt()
+                true
+            }
+
+            current.externalChooserItem != null -> {
+                dismissExternalChooser()
+                true
+            }
+
+            current.activePlayerItem != null -> {
+                closePlayer()
+                true
+            }
+
+            current.selectedDetailItemId != null || current.selectedSeriesName != null -> {
+                closeDetail()
+                true
+            }
+
+            current.currentDestination != AppDestination.HOME -> {
+                navigateTo(AppDestination.HOME)
+                true
+            }
+
+            else -> false
+        }
+    }
+
     fun selectCategoryFilter(group: String?) {
-        localState.update { it.copy(selectedCategoryFilter = group) }
+        localState.update { it.copy(selectedCategoryFilter = group, focusedSpotlightItemId = null) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -295,7 +340,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         if (forceExternal) {
             refreshExternalPlayers()
             if (settings.preferredExternalPackage.isNotBlank()) {
-                launchExternalPlayer(item, settings.preferredExternalPackage)
+                resolveAndLaunchExternal(item, settings.preferredExternalPackage)
             } else {
                 localState.update { it.copy(externalChooserItem = item) }
             }
@@ -303,23 +348,55 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         when (settings.playerMode) {
-            PlayerMode.BUILT_IN -> {
-                localState.update { it.copy(activePlayerItemId = item.id, externalChooserItem = null) }
-            }
-
+            PlayerMode.BUILT_IN -> resolveAndPlayBuiltIn(item)
             PlayerMode.ALWAYS_ASK -> {
                 refreshExternalPlayers()
                 localState.update { it.copy(externalChooserItem = item) }
             }
 
             PlayerMode.EXTERNAL_PREFERRED -> {
-                launchExternalPlayer(item, settings.preferredExternalPackage.ifBlank { null })
+                resolveAndLaunchExternal(item, settings.preferredExternalPackage.ifBlank { null })
             }
         }
     }
 
+    private fun resolveAndPlayBuiltIn(item: MediaItemEntity) {
+        if (!item.isStalkerDynamicLink) {
+            localState.update { it.copy(activePlayerItem = item, externalChooserItem = null) }
+            return
+        }
+        viewModelScope.launch {
+            localState.update { it.copy(isResolvingStream = true, externalChooserItem = null) }
+            val resolved = repository.resolveStreamItemForPlayback(item)
+            val playable = resolved.getOrDefault(item)
+            localState.update {
+                it.copy(
+                    isResolvingStream = false,
+                    activePlayerItem = playable,
+                    statusMessage = resolved.exceptionOrNull()?.let { err ->
+                        "Stalker link fallback used: ${err.localizedMessage ?: "token refresh failed"}"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun resolveAndLaunchExternal(item: MediaItemEntity, packageName: String?) {
+        viewModelScope.launch {
+            val playable = if (item.isStalkerDynamicLink) {
+                localState.update { it.copy(isResolvingStream = true) }
+                val res = repository.resolveStreamItemForPlayback(item).getOrDefault(item)
+                localState.update { it.copy(isResolvingStream = false) }
+                res
+            } else {
+                item
+            }
+            launchExternalPlayerDirect(playable, packageName)
+        }
+    }
+
     fun playInBuiltInPlayer(item: MediaItemEntity) {
-        localState.update { it.copy(activePlayerItemId = item.id, externalChooserItem = null) }
+        resolveAndPlayBuiltIn(item)
     }
 
     fun openExternalPlayerChooser(item: MediaItemEntity) {
@@ -332,6 +409,10 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun launchExternalPlayer(item: MediaItemEntity, packageName: String?) {
+        resolveAndLaunchExternal(item, packageName)
+    }
+
+    private fun launchExternalPlayerDirect(item: MediaItemEntity, packageName: String?) {
         val result = ExternalPlayerLauncher.launchExternalPlayer(
             context = getApplication(),
             item = item,
@@ -340,14 +421,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         localState.update {
             it.copy(
                 externalChooserItem = null,
-                activePlayerItemId = null,
+                activePlayerItem = null,
                 statusMessage = result.fold(
                     onSuccess = { msg -> msg },
                     onFailure = { err -> "Could not launch external player: ${err.localizedMessage ?: "No video app found"}" }
                 )
             )
         }
-        // Record in Continue Watching history
         viewModelScope.launch {
             repository.updatePlaybackProgress(
                 itemId = item.id,
@@ -357,19 +437,53 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // --- TV Remote Channel Zapping & Episode Switching ---
+
+    fun zapLiveChannel(delta: Int): MediaItemEntity? {
+        val state = uiState.value
+        val current = state.activePlayerItem ?: return null
+        val unlockedLive = state.liveItems.filterNot { isItemLocked(it, state) }
+        if (unlockedLive.size <= 1) return null
+
+        val idx = unlockedLive.indexOfFirst { it.id == current.id }
+        val nextIdx = if (idx == -1) 0 else (idx + delta).mod(unlockedLive.size)
+        val nextChannel = unlockedLive[nextIdx]
+        resolveAndPlayBuiltIn(nextChannel)
+        return nextChannel
+    }
+
+    fun zapToChannelNumber(channelNumber: Int): MediaItemEntity? {
+        val state = uiState.value
+        val target = state.liveItems.firstOrNull {
+            it.channelNumber == channelNumber && !isItemLocked(it, state)
+        } ?: return null
+        resolveAndPlayBuiltIn(target)
+        return target
+    }
+
+    fun switchSeriesEpisode(delta: Int): MediaItemEntity? {
+        val state = uiState.value
+        val current = state.activePlayerItem ?: return null
+        if (current.contentType != ContentType.SERIES || current.seriesName.isBlank()) return null
+
+        val series = state.seriesGroups.firstOrNull { it.seriesName == current.seriesName } ?: return null
+        val episodes = series.episodes
+        val idx = episodes.indexOfFirst { it.id == current.id }
+        val nextIdx = idx + delta
+        if (idx == -1 || nextIdx !in episodes.indices) return null
+
+        val nextEp = episodes[nextIdx]
+        resolveAndPlayBuiltIn(nextEp)
+        return nextEp
+    }
+
     fun closePlayer() {
-        localState.update { it.copy(activePlayerItemId = null) }
+        localState.update { it.copy(activePlayerItem = null) }
     }
 
     fun savePlaybackProgress(itemId: Long, positionMs: Long, durationMs: Long) {
         viewModelScope.launch {
             repository.updatePlaybackProgress(itemId, positionMs, durationMs)
-        }
-    }
-
-    fun removeFromContinueWatching(itemId: Long) {
-        viewModelScope.launch {
-            repository.clearContinueWatchingItem(itemId)
         }
     }
 
@@ -405,7 +519,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // --- Playlist Operations ---
+    // --- Playlist & Stalker Portal Operations ---
 
     fun importM3uUrl(name: String, url: String) {
         viewModelScope.launch {
@@ -417,6 +531,22 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                     statusMessage = result.fold(
                         onSuccess = { count -> "Loaded $count streams from M3U playlist!" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to load M3U URL." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun importStalkerPortal(name: String, portalUrl: String, macAddress: String) {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
+            val result = repository.importStalkerPortal(name, portalUrl, macAddress)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Connected Stalker Portal · Synced $count Live/VOD/Series streams!" },
+                        onFailure = { err -> err.localizedMessage ?: "Failed to connect Stalker Portal." }
                     )
                 )
             }
@@ -479,8 +609,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isImportingPlaylist = false,
                     statusMessage = result.fold(
-                        onSuccess = { count -> "Playlist refreshed ($count streams)." },
-                        onFailure = { err -> err.localizedMessage ?: "Could not refresh playlist." }
+                        onSuccess = { count -> "Source refreshed ($count streams)." },
+                        onFailure = { err -> err.localizedMessage ?: "Could not refresh source." }
                     )
                 )
             }
@@ -496,7 +626,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch {
             repository.deletePlaylist(playlistId)
-            localState.update { it.copy(statusMessage = "Playlist deleted.") }
+            localState.update { it.copy(statusMessage = "Source removed.") }
         }
     }
 
@@ -659,7 +789,6 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // PIN Verified!
         localState.update { it.copy(pinPrompt = null, isParentalSessionUnlocked = true) }
         when (val action = prompt.pendingAction) {
             is PinAction.PlayMedia -> executePlay(action.item, action.forceExternal)
@@ -689,21 +818,15 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setPlayerMode(mode: PlayerMode) {
-        viewModelScope.launch {
-            repository.setPlayerMode(mode)
-        }
+        viewModelScope.launch { repository.setPlayerMode(mode) }
     }
 
     fun setPreferredExternalPackage(pkg: String) {
-        viewModelScope.launch {
-            repository.setPreferredExternalPackage(pkg)
-        }
+        viewModelScope.launch { repository.setPreferredExternalPackage(pkg) }
     }
 
     fun setProfileName(name: String) {
-        viewModelScope.launch {
-            repository.setProfileName(name)
-        }
+        viewModelScope.launch { repository.setProfileName(name) }
     }
 
     private fun buildSeriesGroups(episodes: List<MediaItemEntity>): List<SeriesGroup> {

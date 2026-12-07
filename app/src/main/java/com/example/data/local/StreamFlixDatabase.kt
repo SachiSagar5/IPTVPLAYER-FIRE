@@ -1,19 +1,20 @@
 package com.example.data.local
 
+import android.content.Context
 import androidx.room.Dao
+import androidx.room.Database
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
-import androidx.room.Database
-import androidx.room.Room
-import androidx.room.RoomDatabase
-import android.content.Context
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlaylistEntity
+import com.example.data.model.PlaylistSourceType
 import kotlinx.coroutines.flow.Flow
 
 class ContentTypeConverters {
@@ -23,6 +24,13 @@ class ContentTypeConverters {
     @TypeConverter
     fun toContentType(value: String): ContentType =
         runCatching { ContentType.valueOf(value) }.getOrDefault(ContentType.LIVE_TV)
+
+    @TypeConverter
+    fun fromPlaylistSourceType(type: PlaylistSourceType): String = type.name
+
+    @TypeConverter
+    fun toPlaylistSourceType(value: String): PlaylistSourceType =
+        runCatching { PlaylistSourceType.valueOf(value) }.getOrDefault(PlaylistSourceType.M3U)
 }
 
 @Dao
@@ -44,6 +52,9 @@ interface StreamFlixDao {
 
     @Query("UPDATE playlists SET itemCount = :itemCount, lastUpdated = :updatedAt WHERE id = :playlistId")
     suspend fun updatePlaylistMeta(playlistId: Long, itemCount: Int, updatedAt: Long)
+
+    @Query("UPDATE playlists SET portalEndpoint = :endpoint WHERE id = :playlistId")
+    suspend fun updatePlaylistEndpoint(playlistId: Long, endpoint: String)
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
@@ -105,7 +116,6 @@ interface StreamFlixDao {
         val merged = items.map { item ->
             if (item.streamUrl in watchlistedUrls) item.copy(isInWatchlist = true) else item
         }
-        // Insert in chunks to stay safe on huge M3U playlists
         merged.chunked(500).forEach { chunk ->
             insertMediaItems(chunk)
         }
@@ -138,7 +148,7 @@ interface StreamFlixDao {
 
 @Database(
     entities = [PlaylistEntity::class, MediaItemEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(ContentTypeConverters::class)

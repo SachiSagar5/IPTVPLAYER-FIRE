@@ -60,6 +60,7 @@ fun BrowseScreen(
     isWideScreen: Boolean,
     isItemLocked: (MediaItemEntity) -> Boolean,
     isSeriesLocked: (SeriesGroup) -> Boolean,
+    onCardFocused: (MediaItemEntity) -> Unit,
     onSelectCategory: (String?) -> Unit,
     onMediaClick: (MediaItemEntity) -> Unit,
     onSeriesClick: (SeriesGroup) -> Unit,
@@ -103,13 +104,20 @@ fun BrowseScreen(
         return
     }
 
-    val heroItem = remember(filteredItems, filteredSeries, destination, uiState.settings.kidsModeEnabled) {
+    // Live TV Focus Spotlight: smoothly reflects currently focused card on Fire TV / Android TV!
+    val defaultHeroItem = remember(filteredItems, filteredSeries, destination, uiState.settings.kidsModeEnabled) {
         val pool = if (destination == AppDestination.SERIES) {
             filteredSeries.map { it.primaryEpisode }
         } else {
             filteredItems
         }
         pool.firstOrNull { !isItemLocked(it) } ?: pool.firstOrNull() ?: uiState.allItems.first()
+    }
+
+    val heroItem = if (isWideScreen && uiState.focusedSpotlightItem != null) {
+        uiState.focusedSpotlightItem
+    } else {
+        defaultHeroItem
     }
 
     val groupedLive = remember(filteredItems) {
@@ -125,9 +133,8 @@ fun BrowseScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Parental / Kids Status Banner when active
         if (uiState.settings.parentalEnabled) {
             item(key = "parental_banner") {
                 Surface(
@@ -140,7 +147,7 @@ fun BrowseScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .padding(horizontal = 24.dp, vertical = 4.dp)
                         .testTag("parental_status_banner")
                 ) {
                     Row(
@@ -164,7 +171,7 @@ fun BrowseScreen(
                         )
                         Text(
                             text = when {
-                                uiState.isParentalSessionUnlocked -> "Parental Controls temporarily unlocked · Tap to re-lock"
+                                uiState.isParentalSessionUnlocked -> "Parental Controls temporarily unlocked · Select to re-lock"
                                 uiState.settings.kidsModeEnabled -> "Kids Safe Mode active · Non-kids titles require PIN"
                                 else -> "Parental Controls active · Restricted categories require PIN"
                             },
@@ -177,8 +184,8 @@ fun BrowseScreen(
             }
         }
 
-        // Full-Bleed Netflix Hero Billboard
-        item(key = "hero_billboard_${heroItem.id}") {
+        // Full-Bleed Netflix Hero Billboard with silky crossfade on TV D-pad focus
+        item(key = "hero_billboard") {
             NetflixHeroBillboard(
                 item = heroItem,
                 isLocked = isItemLocked(heroItem),
@@ -194,7 +201,7 @@ fun BrowseScreen(
         if (availableCategories.size > 1) {
             item(key = "category_chips") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    contentPadding = PaddingValues(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
@@ -239,7 +246,7 @@ fun BrowseScreen(
             }
         }
 
-        // Continue Watching Swimlane (Netflix signature red progress bar cards)
+        // Continue Watching Swimlane
         if (destination == AppDestination.HOME && uiState.continueWatching.isNotEmpty()) {
             item(key = "continue_watching_lane") {
                 Column {
@@ -248,8 +255,8 @@ fun BrowseScreen(
                         badge = "${uiState.continueWatching.size}"
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(uiState.continueWatching, key = { "cw_${it.id}" }) { item ->
                             MediaPosterCard(
@@ -257,6 +264,7 @@ fun BrowseScreen(
                                 isLocked = isItemLocked(item),
                                 isWidescreen = true,
                                 showProgress = true,
+                                onFocused = { onCardFocused(item) },
                                 onClick = { onPlayClick(item) }
                             )
                         }
@@ -274,14 +282,15 @@ fun BrowseScreen(
                 Column {
                     NetflixSwimlaneHeader(title = "My List", badge = "${distinctWatchlist.size}")
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(distinctWatchlist, key = { "wl_${it.id}" }) { item ->
                             MediaPosterCard(
                                 item = item,
                                 isLocked = isItemLocked(item),
                                 isWidescreen = item.contentType == ContentType.LIVE_TV,
+                                onFocused = { onCardFocused(item) },
                                 onClick = { onMediaClick(item) }
                             )
                         }
@@ -290,7 +299,7 @@ fun BrowseScreen(
             }
         }
 
-        // Top 10 Live TV Channels Row (Netflix Iconic Giant Rank Numbers!)
+        // Top 10 Live TV Channels Row
         if ((destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) &&
             uiState.liveItems.isNotEmpty() &&
             uiState.selectedCategoryFilter == null
@@ -301,13 +310,14 @@ fun BrowseScreen(
                     Top10LiveRow(
                         items = uiState.liveItems,
                         isItemLocked = isItemLocked,
-                        onItemClick = onMediaClick
+                        onItemClick = onMediaClick,
+                        onItemFocused = onCardFocused
                     )
                 }
             }
         }
 
-        // Live TV Category Swimlanes (16:9 widescreen broadcast cards)
+        // Live TV Category Swimlanes
         if (destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) {
             groupedLive.forEach { (groupName, channels) ->
                 item(key = "live_group_$groupName") {
@@ -317,14 +327,15 @@ fun BrowseScreen(
                             badge = "${channels.size} CH"
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(channels, key = { "live_${it.id}" }) { channel ->
                                 MediaPosterCard(
                                     item = channel,
                                     isLocked = isItemLocked(channel),
                                     isWidescreen = true,
+                                    onFocused = { onCardFocused(channel) },
                                     onClick = { onMediaClick(channel) }
                                 )
                             }
@@ -334,7 +345,7 @@ fun BrowseScreen(
             }
         }
 
-        // Movies Category Swimlanes (2:3 vertical Netflix cinema posters)
+        // Movies Category Swimlanes
         if (destination == AppDestination.HOME || destination == AppDestination.MOVIES) {
             groupedMovies.forEach { (groupName, movies) ->
                 item(key = "movie_group_$groupName") {
@@ -344,14 +355,15 @@ fun BrowseScreen(
                             badge = "${movies.size} FILMS"
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(movies, key = { "movie_${it.id}" }) { movie ->
                                 MediaPosterCard(
                                     item = movie,
                                     isLocked = isItemLocked(movie),
                                     isWidescreen = false,
+                                    onFocused = { onCardFocused(movie) },
                                     onClick = { onMediaClick(movie) }
                                 )
                             }
@@ -361,7 +373,7 @@ fun BrowseScreen(
             }
         }
 
-        // Series Category Swimlanes (2:3 vertical Netflix series posters showing season/episode count)
+        // Series Category Swimlanes
         if (destination == AppDestination.HOME || destination == AppDestination.SERIES) {
             groupedSeries.forEach { (groupName, shows) ->
                 item(key = "series_group_$groupName") {
@@ -371,8 +383,8 @@ fun BrowseScreen(
                             badge = "${shows.size} SERIES"
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(shows, key = { "series_${it.seriesName}" }) { series ->
                                 val seasonCount = series.seasons.size
@@ -383,6 +395,7 @@ fun BrowseScreen(
                                     isWidescreen = false,
                                     titleOverride = series.seriesName,
                                     subtitleOverride = "${seasonCount}S · $epCount Eps",
+                                    onFocused = { onCardFocused(series.primaryEpisode) },
                                     onClick = { onSeriesClick(series) }
                                 )
                             }
@@ -421,7 +434,7 @@ private fun EmptyCatalogView(
                 color = PureWhite
             )
             Text(
-                text = "Load any M3U or M3U8 playlist link to browse Live TV, Movies, and Series in cinematic dark mode.",
+                text = "Connect an M3U/M3U8 link or Stalker MAG Portal to browse Live TV, Movies, and Series.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SilverText
             )
@@ -434,7 +447,7 @@ private fun EmptyCatalogView(
             ) {
                 Icon(imageVector = Icons.Filled.AddLink, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
-                Text("Add M3U Playlist Link", style = MaterialTheme.typography.labelLarge)
+                Text("Add M3U or Stalker Portal", style = MaterialTheme.typography.labelLarge)
             }
         }
     }

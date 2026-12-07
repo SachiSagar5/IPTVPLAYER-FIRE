@@ -1,14 +1,13 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.Spring
+import android.view.KeyEvent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,11 +52,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -101,11 +101,11 @@ fun StreamFlixWordmark(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(if (compact) 28.dp else 32.dp)
+                .size(if (compact) 30.dp else 32.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(
                     Brush.linearGradient(
@@ -117,7 +117,7 @@ fun StreamFlixWordmark(
             Text(
                 text = "S",
                 fontFamily = BebasDisplayFamily,
-                fontSize = if (compact) 22.sp else 25.sp,
+                fontSize = if (compact) 23.sp else 25.sp,
                 color = PureWhite
             )
         }
@@ -185,12 +185,7 @@ fun NetflixHeroBillboard(
     onLaunchExternal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val heroHeight = if (isWideScreen) 430.dp else 460.dp
-    val displayTitle = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
-        item.seriesName
-    } else {
-        item.title
-    }
+    val heroHeight = if (isWideScreen) 420.dp else 460.dp
 
     Box(
         modifier = modifier
@@ -198,56 +193,81 @@ fun NetflixHeroBillboard(
             .height(heroHeight)
             .background(ObsidianBlack)
     ) {
-        ArtworkImage(
-            url = item.logoUrl,
-            fallbackRes = R.drawable.img_hero_cinema_1796656206437,
-            contentDescription = displayTitle,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
-
-        // Cinematic bottom-to-top Netflix scrim
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to ObsidianBlack.copy(alpha = 0.65f),
-                            0.25f to Color.Transparent,
-                            0.60f to ObsidianBlack.copy(alpha = 0.65f),
-                            0.88f to ObsidianBlack.copy(alpha = 0.94f),
-                            1.0f to ObsidianBlack
-                        )
-                    )
+        // Silky Netflix Crossfade + Subtle Cinema Zoom on Spotlight Change
+        AnimatedContent(
+            targetState = item,
+            transitionSpec = { NetflixSmoothMotion.heroCrossfadeSpec() },
+            contentKey = { "${it.id}_${it.streamUrl}" },
+            label = "hero_spotlight_crossfade",
+            modifier = Modifier.fillMaxSize()
+        ) { targetItem ->
+            val displayTitle = if (targetItem.contentType == ContentType.SERIES && targetItem.seriesName.isNotBlank()) {
+                targetItem.seriesName
+            } else {
+                targetItem.title
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                ArtworkImage(
+                    url = targetItem.logoUrl,
+                    fallbackRes = if (targetItem.contentType == ContentType.LIVE_TV) {
+                        R.drawable.img_live_broadcast_1796656207098
+                    } else {
+                        R.drawable.img_hero_cinema_1796656206437
+                    },
+                    contentDescription = displayTitle,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
                 )
-        )
 
-        // Left-to-right scrim on wide TV screens for crisp editorial text readability
-        if (isWideScreen) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.0f to ObsidianBlack.copy(alpha = 0.90f),
-                                0.45f to ObsidianBlack.copy(alpha = 0.45f),
-                                0.78f to Color.Transparent
+                // Cinematic bottom-to-top Netflix scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to ObsidianBlack.copy(alpha = 0.60f),
+                                    0.25f to Color.Transparent,
+                                    0.58f to ObsidianBlack.copy(alpha = 0.65f),
+                                    0.86f to ObsidianBlack.copy(alpha = 0.94f),
+                                    1.0f to ObsidianBlack
+                                )
                             )
                         )
+                )
+
+                // Left-to-right scrim on wide TV screens
+                if (isWideScreen) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to ObsidianBlack.copy(alpha = 0.92f),
+                                        0.46f to ObsidianBlack.copy(alpha = 0.50f),
+                                        0.80f to Color.Transparent
+                                    )
+                                )
+                            )
                     )
-            )
+                }
+            }
+        }
+
+        val displayTitle = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+            item.seriesName
+        } else {
+            item.title
         }
 
         Column(
             modifier = Modifier
                 .align(if (isWideScreen) Alignment.BottomStart else Alignment.BottomCenter)
-                .fillMaxWidth(if (isWideScreen) 0.58f else 1f)
+                .fillMaxWidth(if (isWideScreen) 0.62f else 1f)
                 .padding(horizontal = if (isWideScreen) 32.dp else 20.dp, vertical = 20.dp),
             horizontalAlignment = if (isWideScreen) Alignment.Start else Alignment.CenterHorizontally
         ) {
-            // Netflix-style "S SERIES / LIVE / FILM" overline
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -269,12 +289,23 @@ fun NetflixHeroBillboard(
                     letterSpacing = 2.5.sp
                 )
                 if (item.contentType == ContentType.LIVE_TV) {
-                    Surface(
-                        color = LivePulseRed,
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
+                    Surface(color = LivePulseRed, shape = RoundedCornerShape(4.dp)) {
                         Text(
                             text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (item.isStalkerDynamicLink) {
+                    Surface(
+                        color = HighCardSurface.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "STALKER",
                             style = MaterialTheme.typography.labelSmall,
                             color = PureWhite,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -295,7 +326,6 @@ fun NetflixHeroBillboard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Metadata row
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -341,7 +371,6 @@ fun NetflixHeroBillboard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Action Buttons row (Netflix signature crisp White Play button + Charcoal My List + External)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -355,7 +384,7 @@ fun NetflixHeroBillboard(
                 )
 
                 HeroFocusButton(
-                    text = if (item.isInWatchlist) "My List" else "My List",
+                    text = "My List",
                     icon = if (item.isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
                     isPrimary = false,
                     onClick = onToggleWatchlist,
@@ -390,9 +419,14 @@ private fun HeroFocusButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (focused) 1.09f else 1f,
+        animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "hero_btn_scale"
+    )
+    val elev by animateDpAsState(
+        targetValue = if (focused) 14.dp else 0.dp,
+        animationSpec = NetflixSmoothMotion.focusSpring(),
+        label = "hero_btn_elev"
     )
 
     Button(
@@ -402,10 +436,16 @@ private fun HeroFocusButton(
             containerColor = if (isPrimary) PureWhite else HighCardSurface.copy(alpha = 0.88f),
             contentColor = if (isPrimary) ObsidianBlack else PureWhite
         ),
-        border = if (focused) BorderStroke(2.5.dp, NetflixCrimson) else null,
+        border = if (focused) BorderStroke(2.5.dp, if (isPrimary) NetflixCrimson else PureWhite) else null,
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         modifier = modifier
-            .scale(scale)
+            .zIndex(if (focused) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = elev.toPx()
+                spotShadowColor = NetflixCrimson
+            }
             .minimumInteractiveComponentSize()
             .onFocusChanged { focused = it.isFocused }
     ) {
@@ -431,21 +471,25 @@ private fun HeroIconActionButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.1f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (focused) 1.14f else 1f,
+        animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "hero_icon_scale"
     )
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
-        color = HighCardSurface.copy(alpha = 0.85f),
+        color = if (focused) NetflixCrimson else HighCardSurface.copy(alpha = 0.85f),
         border = BorderStroke(
             width = if (focused) 2.5.dp else 1.dp,
             color = if (focused) PureWhite else SubtleBorder
         ),
         modifier = modifier
-            .scale(scale)
+            .zIndex(if (focused) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .size(44.dp)
             .onFocusChanged { focused = it.isFocused }
     ) {
@@ -469,7 +513,7 @@ fun NetflixSwimlaneHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -505,17 +549,12 @@ fun MediaPosterCard(
     isWidescreen: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
     showProgress: Boolean = false,
-    cardWidth: Dp = if (isWidescreen) 212.dp else 132.dp
+    cardWidth: Dp = if (isWidescreen) 216.dp else 136.dp
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.07f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "card_focus_scale"
-    )
     val aspect = if (isWidescreen) 16f / 9f else 2f / 3f
     val displayTitle = titleOverride ?: if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
         item.seriesName
@@ -523,159 +562,146 @@ fun MediaPosterCard(
         item.title
     }
 
-    Column(
+    Box(
         modifier = modifier
             .width(cardWidth)
-            .zIndex(if (focused) 2f else 0f)
-            .scale(scale)
-            .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .focusable()
+            .aspectRatio(aspect)
+            .netflixTvFocusable(
+                shape = RoundedCornerShape(8.dp),
+                focusedScale = 1.09f,
+                focusedBorderWidth = 2.5.dp,
+                onFocused = onFocused,
+                onClick = onClick
+            )
+            .background(ElevatedCardSurface)
             .testTag("media_card_${item.id}")
     ) {
+        ArtworkImage(
+            url = item.logoUrl,
+            fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
+            contentDescription = displayTitle,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+
+        // Bottom vignette for legibility
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspect)
-                .clip(RoundedCornerShape(8.dp))
-                .background(ElevatedCardSurface)
-                .border(
-                    width = if (focused) 2.5.dp else 0.75.dp,
-                    color = if (focused) PureWhite else SubtleBorder.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(8.dp)
-                )
-        ) {
-            ArtworkImage(
-                url = item.logoUrl,
-                fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
-                contentDescription = displayTitle,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-
-            // Bottom vignette for legibility
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to ObsidianBlack.copy(alpha = 0.25f),
-                                0.45f to Color.Transparent,
-                                1.0f to ObsidianBlack.copy(alpha = 0.88f)
-                            )
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to ObsidianBlack.copy(alpha = 0.25f),
+                            0.45f to Color.Transparent,
+                            1.0f to ObsidianBlack.copy(alpha = 0.90f)
                         )
                     )
-            )
+                )
+        )
 
-            // Top-left Crimson "S" monogram badge
-            Text(
-                text = "S",
-                fontFamily = BebasDisplayFamily,
-                fontSize = 16.sp,
-                color = NetflixCrimson,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
-            )
+        // Top-left Crimson "S" monogram badge
+        Text(
+            text = "S",
+            fontFamily = BebasDisplayFamily,
+            fontSize = 16.sp,
+            color = NetflixCrimson,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 7.dp, vertical = 4.dp)
+        )
 
-            // Top-right badge (LIVE / LOCKED / WATCHLIST)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isLocked) {
-                    Surface(
-                        color = ObsidianBlack.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(4.dp),
-                        border = BorderStroke(1.dp, NetflixCrimson)
+        // Top-right badge (LIVE / LOCKED)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isLocked) {
+                Surface(
+                    color = ObsidianBlack.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, NetflixCrimson)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "Parental Locked",
-                                tint = NetflixCrimson,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Text(
-                                text = "PIN",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PureWhite
-                            )
-                        }
-                    }
-                } else if (item.contentType == ContentType.LIVE_TV) {
-                    Surface(
-                        color = LivePulseRed,
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Parental Locked",
+                            tint = NetflixCrimson,
+                            modifier = Modifier.size(11.dp)
+                        )
                         Text(
-                            text = "LIVE",
+                            text = "PIN",
                             style = MaterialTheme.typography.labelSmall,
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            color = PureWhite
                         )
                     }
                 }
+            } else if (item.contentType == ContentType.LIVE_TV) {
+                Surface(color = LivePulseRed, shape = RoundedCornerShape(4.dp)) {
+                    Text(
+                        text = if (item.channelNumber > 0) "CH ${item.channelNumber}" else "LIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PureWhite,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
             }
+        }
 
-            // Title overlay inside card bottom
-            Column(
+        // Title overlay inside card bottom
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.titleSmall,
+                color = PureWhite,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitleOverride.isNullOrBlank()) {
+                Text(
+                    text = subtitleOverride,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (isWidescreen) {
+                Text(
+                    text = item.groupTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Continue Watching Netflix Red Progress Bar
+        if (showProgress && item.progressFraction > 0.01f) {
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .height(3.5.dp)
+                    .background(PureWhite.copy(alpha = 0.25f))
             ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = PureWhite,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!subtitleOverride.isNullOrBlank()) {
-                    Text(
-                        text = subtitleOverride,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SilverText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else if (isWidescreen) {
-                    Text(
-                        text = item.groupTitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SilverText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Continue Watching Netflix Red Progress Bar
-            if (showProgress && item.progressFraction > 0.01f) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(3.5.dp)
-                        .background(PureWhite.copy(alpha = 0.25f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(item.progressFraction)
-                            .background(NetflixCrimson)
-                    )
-                }
+                        .fillMaxHeight()
+                        .fillMaxWidth(item.progressFraction)
+                        .background(NetflixCrimson)
+                )
             }
         }
     }
@@ -685,18 +711,18 @@ fun MediaPosterCard(
 fun Top10LiveRow(
     items: List<MediaItemEntity>,
     isItemLocked: (MediaItemEntity) -> Boolean,
-    onItemClick: (MediaItemEntity) -> Unit
+    onItemClick: (MediaItemEntity) -> Unit,
+    onItemFocused: ((MediaItemEntity) -> Unit)? = null
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         itemsIndexed(items.take(10), key = { _, item -> "top10_${item.id}" }) { index, item ->
             Row(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy((-14).dp)
             ) {
-                // Iconic Netflix Giant Stylized Rank Numeral
                 Box(
                     modifier = Modifier
                         .padding(bottom = 2.dp)
@@ -725,7 +751,8 @@ fun Top10LiveRow(
                     item = item,
                     isLocked = isItemLocked(item),
                     isWidescreen = false,
-                    cardWidth = 118.dp,
+                    cardWidth = 122.dp,
+                    onFocused = { onItemFocused?.invoke(item) },
                     onClick = { onItemClick(item) },
                     modifier = Modifier.zIndex(1f)
                 )
@@ -751,7 +778,7 @@ fun ExternalPlayerChooserDialog(
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -778,14 +805,16 @@ fun ExternalPlayerChooserDialog(
                     }
                 }
 
-                // Built-In ExoPlayer option
-                Surface(
-                    onClick = onPlayBuiltIn,
-                    shape = RoundedCornerShape(10.dp),
-                    color = NetflixCrimson.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, NetflixCrimson),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .netflixTvFocusable(
+                            shape = RoundedCornerShape(10.dp),
+                            focusedScale = 1.03f,
+                            unfocusedBorderColor = NetflixCrimson,
+                            onClick = onPlayBuiltIn
+                        )
+                        .background(NetflixCrimson.copy(alpha = 0.16f))
                         .testTag("choose_builtin_player")
                 ) {
                     Row(
@@ -805,7 +834,7 @@ fun ExternalPlayerChooserDialog(
                                 color = PureWhite
                             )
                             Text(
-                                text = "Media3 ExoPlayer · Resume progress · Remote HUD",
+                                text = "Media3 ExoPlayer · Remote Channel Zapping · Resume",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SilverText
                             )
@@ -813,15 +842,16 @@ fun ExternalPlayerChooserDialog(
                     }
                 }
 
-                // External Players list
                 players.forEach { player ->
-                    Surface(
-                        onClick = { onSelectExternal(player) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = ElevatedCardSurface,
-                        border = BorderStroke(1.dp, SubtleBorder),
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .netflixTvFocusable(
+                                shape = RoundedCornerShape(10.dp),
+                                focusedScale = 1.03f,
+                                onClick = { onSelectExternal(player) }
+                            )
+                            .background(ElevatedCardSurface)
                             .testTag("choose_external_${player.id}")
                     ) {
                         Row(
@@ -887,12 +917,44 @@ fun ParentalPinDialog(
 ) {
     var enteredPin by remember { mutableStateOf("") }
 
+    val handleDigit: (String) -> Unit = { digit ->
+        if (enteredPin.length < 4) {
+            val next = enteredPin + digit
+            enteredPin = next
+            if (next.length == 4) {
+                onPinComplete(next)
+                enteredPin = ""
+            }
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = CharcoalSurface,
             border = BorderStroke(1.dp, SubtleBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                        val code = keyEvent.nativeKeyEvent.keyCode
+                        when {
+                            code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                                handleDigit((code - KeyEvent.KEYCODE_0).toString())
+                                true
+                            }
+
+                            code == KeyEvent.KEYCODE_DEL -> {
+                                if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                true
+                            }
+
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
@@ -926,7 +988,6 @@ fun ParentalPinDialog(
                     color = SilverText
                 )
 
-                // 4 PIN Dots
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.padding(vertical = 6.dp)
@@ -965,7 +1026,6 @@ fun ParentalPinDialog(
                     )
                 }
 
-                // Numeric keypad (D-pad & touch friendly)
                 val rows = listOf(
                     listOf("1", "2", "3"),
                     listOf("4", "5", "6"),
@@ -977,46 +1037,38 @@ fun ParentalPinDialog(
                     rows.forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEach { key ->
-                                Surface(
-                                    onClick = {
-                                        when (key) {
-                                            "CLR" -> enteredPin = ""
-                                            "DEL" -> if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
-                                            else -> {
-                                                if (enteredPin.length < 4) {
-                                                    val next = enteredPin + key
-                                                    enteredPin = next
-                                                    if (next.length == 4) {
-                                                        onPinComplete(next)
-                                                        enteredPin = ""
-                                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 78.dp, height = 50.dp)
+                                        .netflixTvFocusable(
+                                            shape = RoundedCornerShape(10.dp),
+                                            focusedScale = 1.1f,
+                                            onClick = {
+                                                when (key) {
+                                                    "CLR" -> enteredPin = ""
+                                                    "DEL" -> if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                                    else -> handleDigit(key)
                                                 }
                                             }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = ElevatedCardSurface,
-                                    border = BorderStroke(1.dp, SubtleBorder),
-                                    modifier = Modifier
-                                        .size(width = 76.dp, height = 50.dp)
-                                        .testTag("pin_key_$key")
+                                        )
+                                        .background(ElevatedCardSurface)
+                                        .testTag("pin_key_$key"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (key == "DEL") {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                                contentDescription = "Delete digit",
-                                                tint = SilverText,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        } else {
-                                            Text(
-                                                text = key,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (key == "CLR") SilverText else PureWhite
-                                            )
-                                        }
+                                    if (key == "DEL") {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                            contentDescription = "Delete digit",
+                                            tint = SilverText,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = key,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (key == "CLR") SilverText else PureWhite
+                                        )
                                     }
                                 }
                             }

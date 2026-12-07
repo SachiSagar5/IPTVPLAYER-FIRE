@@ -11,6 +11,11 @@ enum class ContentType {
     SERIES
 }
 
+enum class PlaylistSourceType {
+    M3U,
+    STALKER_PORTAL
+}
+
 enum class PlayerMode(val label: String, val subtitle: String) {
     BUILT_IN("Built-in ExoPlayer", "Netflix-style fullscreen player with Fire TV remote controls"),
     ALWAYS_ASK("Always Ask", "Choose between built-in player or an installed external player"),
@@ -22,6 +27,9 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
     val sourceUrl: String,
+    val sourceType: PlaylistSourceType = PlaylistSourceType.M3U,
+    val macAddress: String = "",
+    val portalEndpoint: String = "",
     val isBuiltIn: Boolean = false,
     val itemCount: Int = 0,
     val lastUpdated: Long = System.currentTimeMillis(),
@@ -67,6 +75,8 @@ data class MediaItemEntity(
     val durationMs: Long = 0L,
     val lastWatchedAt: Long = 0L,
     val userAgent: String = "",
+    val stalkerCmd: String = "",
+    val stalkerType: String = "",
     val addedAt: Long = System.currentTimeMillis()
 ) {
     val progressFraction: Float
@@ -75,6 +85,9 @@ data class MediaItemEntity(
         } else {
             0f
         }
+
+    val isStalkerDynamicLink: Boolean
+        get() = stalkerCmd.isNotBlank() && stalkerType.isNotBlank()
 }
 
 data class SeriesGroup(

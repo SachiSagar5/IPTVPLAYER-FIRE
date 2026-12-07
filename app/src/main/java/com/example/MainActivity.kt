@@ -1,12 +1,22 @@
 package com.example
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
@@ -40,15 +51,13 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -58,19 +67,28 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.ExternalPlayerChooserDialog
+import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.ParentalPinDialog
 import com.example.ui.components.StreamFlixWordmark
+import com.example.ui.components.isConfirmKey
 import com.example.ui.screens.BrowseScreen
 import com.example.ui.screens.MediaDetailScreen
 import com.example.ui.screens.MyListScreen
@@ -121,7 +139,7 @@ private val tvRailDestinations = listOf(
     NavItemSpec(AppDestination.MOVIES, "Movies", Icons.Filled.Movie, Icons.Outlined.Movie),
     NavItemSpec(AppDestination.SERIES, "Series", Icons.Filled.Tv, Icons.Outlined.Tv),
     NavItemSpec(AppDestination.MY_LIST, "My List", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    NavItemSpec(AppDestination.PLAYLISTS, "M3U", Icons.Filled.AddLink, Icons.Filled.AddLink),
+    NavItemSpec(AppDestination.PLAYLISTS, "M3U & Stalker", Icons.Filled.Dns, Icons.Filled.Dns),
     NavItemSpec(AppDestination.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
@@ -146,10 +164,51 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
         }
     }
 
+    // Hierarchical Back Button Support on non-Home screens
+    BackHandler(enabled = uiState.currentDestination != AppDestination.HOME &&
+        uiState.activePlayerItem == null &&
+        uiState.selectedDetailItem == null &&
+        uiState.selectedSeriesDetail == null
+    ) {
+        viewModel.handleGlobalBack()
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
+            .onPreviewKeyEvent { keyEvent ->
+                // Global Fire TV / Android TV Hardware Remote Shortcuts (when not inside fullscreen player)
+                if (uiState.activePlayerItem == null && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    when (keyEvent.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_SEARCH -> {
+                            viewModel.navigateTo(AppDestination.SEARCH)
+                            true
+                        }
+
+                        KeyEvent.KEYCODE_GUIDE,
+                        KeyEvent.KEYCODE_TV -> {
+                            viewModel.navigateTo(AppDestination.LIVE_TV)
+                            true
+                        }
+
+                        KeyEvent.KEYCODE_BOOKMARK -> {
+                            viewModel.navigateTo(AppDestination.MY_LIST)
+                            true
+                        }
+
+                        KeyEvent.KEYCODE_MENU,
+                        KeyEvent.KEYCODE_SETTINGS -> {
+                            viewModel.navigateTo(AppDestination.SETTINGS)
+                            true
+                        }
+
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
     ) {
         val isWideScreen = maxWidth >= 600.dp
 
@@ -216,55 +275,16 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
-                // Fire TV / Android TV / Tablet Left Netflix Navigation Rail
+                // Smoothly Expanding Netflix Fire TV Left Navigation Rail
                 if (isWideScreen) {
-                    NavigationRail(
-                        containerColor = Color(0xFF07070A),
-                        contentColor = PureWhite,
-                        header = {
-                            Box(
-                                modifier = Modifier
-                                    .statusBarsPadding()
-                                    .padding(vertical = 14.dp)
-                            ) {
-                                StreamFlixWordmark(compact = true)
-                            }
-                        },
-                        modifier = Modifier.fillMaxHeight()
-                    ) {
-                        tvRailDestinations.forEach { nav ->
-                            val selected = uiState.currentDestination == nav.destination
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { viewModel.navigateTo(nav.destination) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                                        contentDescription = nav.label
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = nav.label,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = PureWhite,
-                                    selectedTextColor = PureWhite,
-                                    indicatorColor = NetflixCrimson,
-                                    unselectedIconColor = SilverText,
-                                    unselectedTextColor = MutedText
-                                ),
-                                modifier = Modifier.testTag("rail_${nav.destination.name.lowercase()}")
-                            )
-                        }
-                    }
+                    NetflixExpandingTvRail(
+                        currentDestination = uiState.currentDestination,
+                        onSelectDestination = viewModel::navigateTo
+                    )
                 }
 
-                // Primary Content Column
+                // Primary Content Column with silky Netflix screen transitions
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Compact Top Netflix Bar (Logo + Search + M3U + Settings)
                     if (!isWideScreen) {
                         NetflixTopBar(
                             currentDestination = uiState.currentDestination,
@@ -277,79 +297,87 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                         Spacer(modifier = Modifier.statusBarsPadding())
                     }
 
-                    // Screen Content Switcher
-                    when (uiState.currentDestination) {
-                        AppDestination.HOME,
-                        AppDestination.LIVE_TV,
-                        AppDestination.MOVIES,
-                        AppDestination.SERIES -> {
-                            BrowseScreen(
-                                uiState = uiState,
-                                isWideScreen = isWideScreen,
-                                isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
-                                isSeriesLocked = { series -> viewModel.isSeriesLocked(series, uiState) },
-                                onSelectCategory = viewModel::selectCategoryFilter,
-                                onMediaClick = viewModel::onMediaCardClicked,
-                                onSeriesClick = viewModel::onSeriesClicked,
-                                onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
-                                onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
-                                onToggleWatchlist = viewModel::toggleWatchlist,
-                                onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
-                                onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                    AnimatedContent(
+                        targetState = uiState.currentDestination,
+                        transitionSpec = { NetflixSmoothMotion.screenTransitionSpec() },
+                        label = "destination_transition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { destination ->
+                        when (destination) {
+                            AppDestination.HOME,
+                            AppDestination.LIVE_TV,
+                            AppDestination.MOVIES,
+                            AppDestination.SERIES -> {
+                                BrowseScreen(
+                                    uiState = uiState.copy(currentDestination = destination),
+                                    isWideScreen = isWideScreen,
+                                    isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
+                                    isSeriesLocked = { series -> viewModel.isSeriesLocked(series, uiState) },
+                                    onCardFocused = viewModel::onCardFocusedForSpotlight,
+                                    onSelectCategory = viewModel::selectCategoryFilter,
+                                    onMediaClick = viewModel::onMediaCardClicked,
+                                    onSeriesClick = viewModel::onSeriesClicked,
+                                    onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
+                                    onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
+                                    onToggleWatchlist = viewModel::toggleWatchlist,
+                                    onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                                    onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        AppDestination.MY_LIST -> {
-                            MyListScreen(
-                                uiState = uiState,
-                                isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
-                                onMediaClick = viewModel::onMediaCardClicked,
-                                onToggleWatchlist = viewModel::toggleWatchlist,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                            AppDestination.MY_LIST -> {
+                                MyListScreen(
+                                    uiState = uiState,
+                                    isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
+                                    onMediaClick = viewModel::onMediaCardClicked,
+                                    onToggleWatchlist = viewModel::toggleWatchlist,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        AppDestination.SEARCH -> {
-                            SearchScreen(
-                                uiState = uiState,
-                                isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
-                                onQueryChange = viewModel::updateSearchQuery,
-                                onTypeFilterChange = viewModel::selectSearchTypeFilter,
-                                onMediaClick = viewModel::onMediaCardClicked,
-                                onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
-                                onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                            AppDestination.SEARCH -> {
+                                SearchScreen(
+                                    uiState = uiState,
+                                    isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
+                                    onQueryChange = viewModel::updateSearchQuery,
+                                    onTypeFilterChange = viewModel::selectSearchTypeFilter,
+                                    onMediaClick = viewModel::onMediaCardClicked,
+                                    onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
+                                    onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        AppDestination.PLAYLISTS -> {
-                            PlaylistsScreen(
-                                uiState = uiState,
-                                onImportUrl = viewModel::importM3uUrl,
-                                onImportRawText = viewModel::importM3uRawText,
-                                onImportFileUri = viewModel::importM3uFile,
-                                onLoadStarterCatalog = viewModel::loadStarterCatalog,
-                                onRefreshPlaylist = viewModel::refreshPlaylist,
-                                onTogglePlaylistActive = viewModel::setPlaylistActive,
-                                onDeletePlaylist = viewModel::deletePlaylist,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                            AppDestination.PLAYLISTS -> {
+                                PlaylistsScreen(
+                                    uiState = uiState,
+                                    onImportUrl = viewModel::importM3uUrl,
+                                    onImportStalkerPortal = viewModel::importStalkerPortal,
+                                    onImportRawText = viewModel::importM3uRawText,
+                                    onImportFileUri = viewModel::importM3uFile,
+                                    onLoadStarterCatalog = viewModel::loadStarterCatalog,
+                                    onRefreshPlaylist = viewModel::refreshPlaylist,
+                                    onTogglePlaylistActive = viewModel::setPlaylistActive,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
-                        AppDestination.SETTINGS -> {
-                            SettingsScreen(
-                                uiState = uiState,
-                                onSetProfileName = viewModel::setProfileName,
-                                onToggleParental = viewModel::requestToggleParental,
-                                onSetOrChangePin = viewModel::startSetPinFlow,
-                                onToggleKidsMode = viewModel::requestToggleKidsMode,
-                                onToggleSessionUnlock = viewModel::requestUnlockOrRelockSession,
-                                onToggleGroupLock = viewModel::requestToggleGroupLock,
-                                onSelectPlayerMode = viewModel::setPlayerMode,
-                                onSelectExternalPackage = viewModel::setPreferredExternalPackage,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            AppDestination.SETTINGS -> {
+                                SettingsScreen(
+                                    uiState = uiState,
+                                    onSetProfileName = viewModel::setProfileName,
+                                    onToggleParental = viewModel::requestToggleParental,
+                                    onSetOrChangePin = viewModel::startSetPinFlow,
+                                    onToggleKidsMode = viewModel::requestToggleKidsMode,
+                                    onToggleSessionUnlock = viewModel::requestUnlockOrRelockSession,
+                                    onToggleGroupLock = viewModel::requestToggleGroupLock,
+                                    onSelectPlayerMode = viewModel::setPlayerMode,
+                                    onSelectExternalPackage = viewModel::setPreferredExternalPackage,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
@@ -357,33 +385,45 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
         }
 
         // Fullscreen Media Detail Overlay
-        uiState.selectedDetailItem?.let { detailItem ->
-            val related = remember(detailItem.id, uiState.allItems) {
-                uiState.allItems.filter {
-                    it.id != detailItem.id && it.groupTitle == detailItem.groupTitle
+        AnimatedVisibility(
+            visible = uiState.selectedDetailItem != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            uiState.selectedDetailItem?.let { detailItem ->
+                val related = remember(detailItem.id, uiState.allItems) {
+                    uiState.allItems.filter {
+                        it.id != detailItem.id && it.groupTitle == detailItem.groupTitle
+                    }
                 }
+                MediaDetailScreen(
+                    item = detailItem,
+                    relatedItems = related,
+                    isItemLocked = { viewModel.isItemLocked(it, uiState) },
+                    onPlay = { viewModel.requestPlay(it, forceExternal = false) },
+                    onExternalPlay = { viewModel.openExternalPlayerChooser(it) },
+                    onToggleWatchlist = viewModel::toggleWatchlist,
+                    onSelectRelated = viewModel::onMediaCardClicked,
+                    onBack = viewModel::closeDetail
+                )
             }
-            MediaDetailScreen(
-                item = detailItem,
-                relatedItems = related,
-                isItemLocked = { viewModel.isItemLocked(it, uiState) },
-                onPlay = { viewModel.requestPlay(it, forceExternal = false) },
-                onExternalPlay = { viewModel.openExternalPlayerChooser(it) },
-                onToggleWatchlist = viewModel::toggleWatchlist,
-                onSelectRelated = viewModel::onMediaCardClicked,
-                onBack = viewModel::closeDetail
-            )
         }
 
-        // Fullscreen Series Detail Overlay (Season & Episode Picker)
-        uiState.selectedSeriesDetail?.let { series ->
-            SeriesDetailScreen(
-                series = series,
-                onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false) },
-                onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
-                onToggleWatchlist = viewModel::toggleSeriesWatchlist,
-                onBack = viewModel::closeDetail
-            )
+        // Fullscreen Series Detail Overlay
+        AnimatedVisibility(
+            visible = uiState.selectedSeriesDetail != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            uiState.selectedSeriesDetail?.let { series ->
+                SeriesDetailScreen(
+                    series = series,
+                    onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false) },
+                    onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
+                    onToggleWatchlist = viewModel::toggleSeriesWatchlist,
+                    onBack = viewModel::closeDetail
+                )
+            }
         }
 
         // Fullscreen Built-In Media3 ExoPlayer Overlay
@@ -392,8 +432,49 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 item = playerItem,
                 onSaveProgress = viewModel::savePlaybackProgress,
                 onOpenExternal = { item -> viewModel.openExternalPlayerChooser(item) },
+                onZapLiveChannel = viewModel::zapLiveChannel,
+                onZapToChannelNumber = viewModel::zapToChannelNumber,
+                onSwitchEpisode = viewModel::switchSeriesEpisode,
                 onClose = viewModel::closePlayer
             )
+        }
+
+        // Stalker Portal Stream Token Resolution Overlay
+        AnimatedVisibility(
+            visible = uiState.isResolvingStream,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBlack.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CharcoalSurface,
+                    border = BorderStroke(1.dp, NetflixCrimson)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = NetflixCrimson,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = "Authorizing Stalker Portal Stream…",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite
+                        )
+                    }
+                }
+            }
         }
 
         // External Player Chooser Dialog
@@ -418,6 +499,127 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 onPinComplete = viewModel::submitPin,
                 onDismiss = viewModel::dismissPinPrompt
             )
+        }
+    }
+}
+
+/**
+ * Authentic Netflix Fire TV Left Navigation Rail:
+ * Smoothly expands from 76.dp to 220.dp with spring physics when any nav item receives D-pad focus,
+ * revealing labels and an animated crimson active bar, then collapses cleanly when focus moves right.
+ */
+@Composable
+private fun NetflixExpandingTvRail(
+    currentDestination: AppDestination,
+    onSelectDestination: (AppDestination) -> Unit
+) {
+    var railHasFocus by remember { mutableStateOf(false) }
+    val railWidth by animateDpAsState(
+        targetValue = if (railHasFocus) 224.dp else 76.dp,
+        animationSpec = NetflixSmoothMotion.railExpandSpring(),
+        label = "tv_rail_width"
+    )
+
+    Column(
+        modifier = Modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .background(
+                Brush.horizontalGradient(
+                    listOf(Color(0xFF060609), Color(0xFF0A0A0F))
+                )
+            )
+            .onFocusChanged { railHasFocus = it.hasFocus }
+            .statusBarsPadding()
+            .padding(vertical = 18.dp, horizontal = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            contentAlignment = if (railHasFocus) Alignment.CenterStart else Alignment.Center
+        ) {
+            StreamFlixWordmark(compact = !railHasFocus)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        tvRailDestinations.forEach { nav ->
+            val selected = currentDestination == nav.destination
+            var itemFocused by remember { mutableStateOf(false) }
+            val itemScale by animateFloatAsState(
+                targetValue = if (itemFocused) 1.04f else 1f,
+                animationSpec = NetflixSmoothMotion.bounceSpring(),
+                label = "rail_item_scale"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .graphicsLayer {
+                        scaleX = itemScale
+                        scaleY = itemScale
+                    }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        when {
+                            itemFocused -> HighCardSurface
+                            selected -> NetflixCrimson.copy(alpha = 0.16f)
+                            else -> Color.Transparent
+                        }
+                    )
+                    .onFocusChanged { itemFocused = it.isFocused }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                            keyEvent.nativeKeyEvent.isConfirmKey()
+                        ) {
+                            onSelectDestination(nav.destination)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .clickable { onSelectDestination(nav.destination) }
+                    .focusable()
+                    .padding(horizontal = 10.dp)
+                    .testTag("rail_${nav.destination.name.lowercase()}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
+            ) {
+                // Animated Crimson Left Active Indicator Pill
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(if (selected || itemFocused) 24.dp else 0.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (itemFocused) PureWhite else NetflixCrimson)
+                )
+                if (railHasFocus) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                } else {
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+
+                Icon(
+                    imageVector = if (selected || itemFocused) nav.selectedIcon else nav.unselectedIcon,
+                    contentDescription = nav.label,
+                    tint = if (selected || itemFocused) PureWhite else SilverText,
+                    modifier = Modifier.size(22.dp)
+                )
+
+                if (railHasFocus) {
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = nav.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (selected || itemFocused) PureWhite else SilverText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -473,12 +675,12 @@ private fun NetflixTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AddLink,
-                        contentDescription = "M3U Playlists",
+                        contentDescription = "M3U and Stalker Portals",
                         tint = PureWhite,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "M3U",
+                        text = "Sources",
                         style = MaterialTheme.typography.labelMedium,
                         color = PureWhite
                     )
