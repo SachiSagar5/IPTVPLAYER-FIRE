@@ -1,0 +1,737 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.SettingsDataStore
+import com.example.data.local.StreamFlixDatabase
+import com.example.data.model.AppSettings
+import com.example.data.model.ContentType
+import com.example.data.model.ExternalPlayerInfo
+import com.example.data.model.MediaItemEntity
+import com.example.data.model.PlayerMode
+import com.example.data.model.PlaylistEntity
+import com.example.data.model.SeriesGroup
+import com.example.data.repository.IptvRepository
+import com.example.player.ExternalPlayerLauncher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AppDestination(val label: String) {
+    HOME("Home"),
+    LIVE_TV("Live TV"),
+    MOVIES("Movies"),
+    SERIES("Series"),
+    MY_LIST("My List"),
+    SEARCH("Search"),
+    PLAYLISTS("M3U Links"),
+    SETTINGS("Settings")
+}
+
+sealed interface PinAction {
+    data class PlayMedia(val item: MediaItemEntity, val forceExternal: Boolean = false) : PinAction
+    data class OpenDetail(val item: MediaItemEntity) : PinAction
+    data class OpenSeries(val series: SeriesGroup) : PinAction
+    data object UnlockSession : PinAction
+    data object DisableParental : PinAction
+    data object ToggleKidsMode : PinAction
+    data class ToggleLockGroup(val group: String) : PinAction
+}
+
+data class PinPromptState(
+    val title: String,
+    val subtitle: String,
+    val isSettingNewPin: Boolean = false,
+    val pendingAction: PinAction? = null,
+    val errorMessage: String? = null
+)
+
+data class StreamFlixUiState(
+    val currentDestination: AppDestination = AppDestination.HOME,
+    val playlists: List<PlaylistEntity> = emptyList(),
+    val allItems: List<MediaItemEntity> = emptyList(),
+    val liveItems: List<MediaItemEntity> = emptyList(),
+    val movieItems: List<MediaItemEntity> = emptyList(),
+    val seriesGroups: List<SeriesGroup> = emptyList(),
+    val watchlistItems: List<MediaItemEntity> = emptyList(),
+    val continueWatching: List<MediaItemEntity> = emptyList(),
+    val activeGroups: List<String> = emptyList(),
+    val selectedCategoryFilter: String? = null,
+    val searchQuery: String = "",
+    val searchTypeFilter: ContentType? = null,
+    val settings: AppSettings = AppSettings(),
+    val isParentalSessionUnlocked: Boolean = false,
+    val selectedDetailItem: MediaItemEntity? = null,
+    val selectedSeriesDetail: SeriesGroup? = null,
+    val activePlayerItem: MediaItemEntity? = null,
+    val externalChooserItem: MediaItemEntity? = null,
+    val pinPrompt: PinPromptState? = null,
+    val isImportingPlaylist: Boolean = false,
+    val statusMessage: String? = null,
+    val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
+)
+
+private data class LocalInteractionState(
+    val currentDestination: AppDestination = AppDestination.HOME,
+    val selectedCategoryFilter: String? = null,
+    val searchQuery: String = "",
+    val searchTypeFilter: ContentType? = null,
+    val isParentalSessionUnlocked: Boolean = false,
+    val selectedDetailItemId: Long? = null,
+    val selectedSeriesName: String? = null,
+    val activePlayerItemId: Long? = null,
+    val externalChooserItem: MediaItemEntity? = null,
+    val pinPrompt: PinPromptState? = null,
+    val isImportingPlaylist: Boolean = false,
+    val statusMessage: String? = null
+)
+
+class StreamFlixViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = StreamFlixDatabase.getInstance(application)
+    private val settingsStore = SettingsDataStore(application)
+    private val repository = IptvRepository(application, database.streamFlixDao(), settingsStore)
+
+    private val localState = MutableStateFlow(LocalInteractionState())
+    private val externalPlayers = MutableStateFlow(ExternalPlayerLauncher.getAvailablePlayers(application))
+
+    private val baseDataFlow = combine(
+        repository.playlists,
+        repository.activeMediaItems,
+        repository.watchlistItems,
+        repository.continueWatching,
+        repository.activeGroups
+    ) { playlists, items, watchlist, continueWatching, groups ->
+        BaseRepoData(playlists, items, watchlist, continueWatching, groups)
+    }
+
+    val uiState: StateFlow<StreamFlixUiState> = combine(
+        baseDataFlow,
+        repository.settings,
+        localState,
+        externalPlayers
+    ) { repoData, settings, local, players ->
+        val items = repoData.items
+        val live = items.filter { it.contentType == ContentType.LIVE_TV }
+        val movies = items.filter { it.contentType == ContentType.MOVIE }
+        val seriesEpisodes = items.filter { it.contentType == ContentType.SERIES }
+        val seriesGroups = buildSeriesGroups(seriesEpisodes)
+
+        val resolvedDetailItem = local.selectedDetailItemId?.let { id ->
+            items.firstOrNull { it.id == id }
+        }
+        val resolvedSeriesDetail = local.selectedSeriesName?.let { name ->
+            seriesGroups.firstOrNull { it.seriesName == name }
+        }
+        val resolvedPlayerItem = local.activePlayerItemId?.let { id ->
+            items.firstOrNull { it.id == id }
+        }
+
+        StreamFlixUiState(
+            currentDestination = local.currentDestination,
+            playlists = repoData.playlists,
+            allItems = items,
+            liveItems = live,
+            movieItems = movies,
+            seriesGroups = seriesGroups,
+            watchlistItems = repoData.watchlist,
+            continueWatching = repoData.continueWatching,
+            activeGroups = repoData.groups,
+            selectedCategoryFilter = local.selectedCategoryFilter,
+            searchQuery = local.searchQuery,
+            searchTypeFilter = local.searchTypeFilter,
+            settings = settings,
+            isParentalSessionUnlocked = local.isParentalSessionUnlocked,
+            selectedDetailItem = resolvedDetailItem,
+            selectedSeriesDetail = resolvedSeriesDetail,
+            activePlayerItem = resolvedPlayerItem,
+            externalChooserItem = local.externalChooserItem,
+            pinPrompt = local.pinPrompt,
+            isImportingPlaylist = local.isImportingPlaylist,
+            statusMessage = local.statusMessage,
+            availableExternalPlayers = players
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = StreamFlixUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureStarterPlaylistLoaded()
+        }
+    }
+
+    fun navigateTo(destination: AppDestination) {
+        localState.update {
+            it.copy(
+                currentDestination = destination,
+                selectedCategoryFilter = null,
+                selectedDetailItemId = null,
+                selectedSeriesName = null
+            )
+        }
+        if (destination == AppDestination.SETTINGS) {
+            refreshExternalPlayers()
+        }
+    }
+
+    fun selectCategoryFilter(group: String?) {
+        localState.update { it.copy(selectedCategoryFilter = group) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        localState.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectSearchTypeFilter(type: ContentType?) {
+        localState.update { it.copy(searchTypeFilter = type) }
+    }
+
+    fun clearStatusMessage() {
+        localState.update { it.copy(statusMessage = null) }
+    }
+
+    fun refreshExternalPlayers() {
+        externalPlayers.value = ExternalPlayerLauncher.getAvailablePlayers(getApplication())
+    }
+
+    // --- Parental Control helpers ---
+
+    fun isItemLocked(item: MediaItemEntity, state: StreamFlixUiState = uiState.value): Boolean {
+        val settings = state.settings
+        if (!settings.parentalEnabled || state.isParentalSessionUnlocked) return false
+        if (item.isAdult) return true
+        if (item.groupTitle in settings.lockedGroups) return true
+        if (settings.kidsModeEnabled && !isKidsSafeItem(item)) return true
+        return false
+    }
+
+    fun isSeriesLocked(series: SeriesGroup, state: StreamFlixUiState = uiState.value): Boolean {
+        val settings = state.settings
+        if (!settings.parentalEnabled || state.isParentalSessionUnlocked) return false
+        if (series.isAdult) return true
+        if (series.groupTitle in settings.lockedGroups) return true
+        if (settings.kidsModeEnabled && !isKidsSafeGroup(series.groupTitle, series.ratingLabel)) return true
+        return false
+    }
+
+    private fun isKidsSafeItem(item: MediaItemEntity): Boolean {
+        if (item.isAdult) return false
+        return isKidsSafeGroup(item.groupTitle, item.ratingLabel)
+    }
+
+    private fun isKidsSafeGroup(group: String, rating: String): Boolean {
+        val g = group.lowercase()
+        val r = rating.lowercase()
+        return g.contains("kid") ||
+            g.contains("family") ||
+            g.contains("cartoon") ||
+            g.contains("animation") ||
+            r == "g" || r.startsWith("g ") || r == "tv-y" || r == "tv-g"
+    }
+
+    // --- Item & Series interaction ---
+
+    fun onMediaCardClicked(item: MediaItemEntity) {
+        val current = uiState.value
+        if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+            val series = current.seriesGroups.firstOrNull { it.seriesName == item.seriesName }
+            if (series != null) {
+                onSeriesClicked(series)
+                return
+            }
+        }
+        if (isItemLocked(item, current)) {
+            promptPinFor(
+                title = "Parental Lock",
+                subtitle = "Enter your 4-digit PIN to access \"${item.title}\".",
+                action = PinAction.OpenDetail(item)
+            )
+        } else {
+            localState.update { it.copy(selectedDetailItemId = item.id, selectedSeriesName = null) }
+        }
+    }
+
+    fun onSeriesClicked(series: SeriesGroup) {
+        val current = uiState.value
+        if (isSeriesLocked(series, current)) {
+            promptPinFor(
+                title = "Parental Lock",
+                subtitle = "Enter your 4-digit PIN to access \"${series.seriesName}\".",
+                action = PinAction.OpenSeries(series)
+            )
+        } else {
+            localState.update { it.copy(selectedSeriesName = series.seriesName, selectedDetailItemId = null) }
+        }
+    }
+
+    fun closeDetail() {
+        localState.update { it.copy(selectedDetailItemId = null, selectedSeriesName = null) }
+    }
+
+    fun requestPlay(item: MediaItemEntity, forceExternal: Boolean = false) {
+        val current = uiState.value
+        if (isItemLocked(item, current)) {
+            promptPinFor(
+                title = "PIN Required to Play",
+                subtitle = "Unlock parental controls to play \"${item.title}\".",
+                action = PinAction.PlayMedia(item, forceExternal)
+            )
+            return
+        }
+        executePlay(item, forceExternal)
+    }
+
+    private fun executePlay(item: MediaItemEntity, forceExternal: Boolean) {
+        val settings = uiState.value.settings
+        if (forceExternal) {
+            refreshExternalPlayers()
+            if (settings.preferredExternalPackage.isNotBlank()) {
+                launchExternalPlayer(item, settings.preferredExternalPackage)
+            } else {
+                localState.update { it.copy(externalChooserItem = item) }
+            }
+            return
+        }
+
+        when (settings.playerMode) {
+            PlayerMode.BUILT_IN -> {
+                localState.update { it.copy(activePlayerItemId = item.id, externalChooserItem = null) }
+            }
+
+            PlayerMode.ALWAYS_ASK -> {
+                refreshExternalPlayers()
+                localState.update { it.copy(externalChooserItem = item) }
+            }
+
+            PlayerMode.EXTERNAL_PREFERRED -> {
+                launchExternalPlayer(item, settings.preferredExternalPackage.ifBlank { null })
+            }
+        }
+    }
+
+    fun playInBuiltInPlayer(item: MediaItemEntity) {
+        localState.update { it.copy(activePlayerItemId = item.id, externalChooserItem = null) }
+    }
+
+    fun openExternalPlayerChooser(item: MediaItemEntity) {
+        refreshExternalPlayers()
+        localState.update { it.copy(externalChooserItem = item) }
+    }
+
+    fun dismissExternalChooser() {
+        localState.update { it.copy(externalChooserItem = null) }
+    }
+
+    fun launchExternalPlayer(item: MediaItemEntity, packageName: String?) {
+        val result = ExternalPlayerLauncher.launchExternalPlayer(
+            context = getApplication(),
+            item = item,
+            preferredPackage = packageName
+        )
+        localState.update {
+            it.copy(
+                externalChooserItem = null,
+                activePlayerItemId = null,
+                statusMessage = result.fold(
+                    onSuccess = { msg -> msg },
+                    onFailure = { err -> "Could not launch external player: ${err.localizedMessage ?: "No video app found"}" }
+                )
+            )
+        }
+        // Record in Continue Watching history
+        viewModelScope.launch {
+            repository.updatePlaybackProgress(
+                itemId = item.id,
+                positionMs = item.lastPositionMs,
+                durationMs = item.durationMs
+            )
+        }
+    }
+
+    fun closePlayer() {
+        localState.update { it.copy(activePlayerItemId = null) }
+    }
+
+    fun savePlaybackProgress(itemId: Long, positionMs: Long, durationMs: Long) {
+        viewModelScope.launch {
+            repository.updatePlaybackProgress(itemId, positionMs, durationMs)
+        }
+    }
+
+    fun removeFromContinueWatching(itemId: Long) {
+        viewModelScope.launch {
+            repository.clearContinueWatchingItem(itemId)
+        }
+    }
+
+    fun toggleWatchlist(item: MediaItemEntity) {
+        viewModelScope.launch {
+            repository.toggleWatchlist(item)
+            val added = !item.isInWatchlist
+            val label = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+                item.seriesName
+            } else {
+                item.title
+            }
+            localState.update {
+                it.copy(
+                    statusMessage = if (added) "Added \"$label\" to My List" else "Removed \"$label\" from My List"
+                )
+            }
+        }
+    }
+
+    fun toggleSeriesWatchlist(series: SeriesGroup) {
+        viewModelScope.launch {
+            repository.toggleSeriesWatchlist(series.seriesName, series.isInWatchlist)
+            localState.update {
+                it.copy(
+                    statusMessage = if (!series.isInWatchlist) {
+                        "Added \"${series.seriesName}\" to My List"
+                    } else {
+                        "Removed \"${series.seriesName}\" from My List"
+                    }
+                )
+            }
+        }
+    }
+
+    // --- Playlist Operations ---
+
+    fun importM3uUrl(name: String, url: String) {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
+            val result = repository.importPlaylistFromUrl(name, url)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Loaded $count streams from M3U playlist!" },
+                        onFailure = { err -> err.localizedMessage ?: "Failed to load M3U URL." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun importM3uRawText(name: String, rawText: String) {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
+            val result = repository.importPlaylistFromRawText(name, rawText)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Imported $count streams from pasted M3U!" },
+                        onFailure = { err -> err.localizedMessage ?: "Failed to parse M3U text." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun importM3uFile(uri: Uri) {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
+            val result = repository.importPlaylistFromUri(uri)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Imported $count streams from local M3U file!" },
+                        onFailure = { err -> err.localizedMessage ?: "Failed to read M3U file." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun loadStarterCatalog() {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true) }
+            val result = repository.loadStarterPlaylist()
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Loaded $count starter open HLS & VOD streams." },
+                        onFailure = { err -> err.localizedMessage ?: "Failed to load starter playlist." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun refreshPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            localState.update { it.copy(isImportingPlaylist = true) }
+            val result = repository.refreshPlaylist(playlistId)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = false,
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "Playlist refreshed ($count streams)." },
+                        onFailure = { err -> err.localizedMessage ?: "Could not refresh playlist." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun setPlaylistActive(playlistId: Long, active: Boolean) {
+        viewModelScope.launch {
+            repository.setPlaylistActive(playlistId, active)
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            localState.update { it.copy(statusMessage = "Playlist deleted.") }
+        }
+    }
+
+    // --- Settings & Parental Controls ---
+
+    fun startSetPinFlow() {
+        localState.update {
+            it.copy(
+                pinPrompt = PinPromptState(
+                    title = "Set 4-Digit Parental PIN",
+                    subtitle = "Choose a 4-digit PIN to protect restricted categories and Kids Mode.",
+                    isSettingNewPin = true
+                )
+            )
+        }
+    }
+
+    fun requestToggleParental(targetEnabled: Boolean) {
+        val settings = uiState.value.settings
+        if (targetEnabled) {
+            if (!settings.hasPinConfigured) {
+                startSetPinFlow()
+            } else {
+                viewModelScope.launch {
+                    repository.setParentalEnabled(true)
+                    localState.update {
+                        it.copy(
+                            isParentalSessionUnlocked = false,
+                            statusMessage = "Parental Controls enabled."
+                        )
+                    }
+                }
+            }
+        } else {
+            if (settings.hasPinConfigured && !uiState.value.isParentalSessionUnlocked) {
+                promptPinFor(
+                    title = "Verify PIN",
+                    subtitle = "Enter your 4-digit PIN to disable Parental Controls.",
+                    action = PinAction.DisableParental
+                )
+            } else {
+                viewModelScope.launch {
+                    repository.setParentalEnabled(false)
+                    localState.update { it.copy(statusMessage = "Parental Controls disabled.") }
+                }
+            }
+        }
+    }
+
+    fun requestToggleKidsMode() {
+        val current = uiState.value
+        val settings = current.settings
+        if (!settings.kidsModeEnabled) {
+            if (!settings.hasPinConfigured) {
+                startSetPinFlow()
+            } else {
+                viewModelScope.launch {
+                    repository.setKidsMode(true)
+                    localState.update {
+                        it.copy(
+                            isParentalSessionUnlocked = false,
+                            statusMessage = "Kids Safe Mode activated."
+                        )
+                    }
+                }
+            }
+        } else {
+            if (settings.hasPinConfigured && !current.isParentalSessionUnlocked) {
+                promptPinFor(
+                    title = "Exit Kids Safe Mode",
+                    subtitle = "Enter your 4-digit PIN to leave Kids Safe Mode.",
+                    action = PinAction.ToggleKidsMode
+                )
+            } else {
+                viewModelScope.launch {
+                    repository.setKidsMode(false)
+                    localState.update { it.copy(statusMessage = "Kids Safe Mode turned off.") }
+                }
+            }
+        }
+    }
+
+    fun requestToggleGroupLock(group: String) {
+        val current = uiState.value
+        val settings = current.settings
+        if (!settings.hasPinConfigured) {
+            startSetPinFlow()
+            return
+        }
+        val currentlyLocked = group in settings.lockedGroups
+        if (currentlyLocked && settings.parentalEnabled && !current.isParentalSessionUnlocked) {
+            promptPinFor(
+                title = "Unlock Category",
+                subtitle = "Enter PIN to remove parental lock from \"$group\".",
+                action = PinAction.ToggleLockGroup(group)
+            )
+        } else {
+            viewModelScope.launch {
+                repository.toggleGroupLocked(group)
+                if (!settings.parentalEnabled) {
+                    repository.setParentalEnabled(true)
+                }
+            }
+        }
+    }
+
+    fun requestUnlockOrRelockSession() {
+        val current = uiState.value
+        if (current.isParentalSessionUnlocked) {
+            localState.update {
+                it.copy(
+                    isParentalSessionUnlocked = false,
+                    statusMessage = "Parental Lock re-engaged."
+                )
+            }
+        } else {
+            promptPinFor(
+                title = "Unlock Session",
+                subtitle = "Enter your 4-digit PIN to temporarily unlock restricted titles.",
+                action = PinAction.UnlockSession
+            )
+        }
+    }
+
+    private fun promptPinFor(title: String, subtitle: String, action: PinAction) {
+        localState.update {
+            it.copy(
+                pinPrompt = PinPromptState(
+                    title = title,
+                    subtitle = subtitle,
+                    isSettingNewPin = false,
+                    pendingAction = action,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun submitPin(pin: String) {
+        val prompt = localState.value.pinPrompt ?: return
+        if (prompt.isSettingNewPin) {
+            viewModelScope.launch {
+                repository.setParentalPin(pin, enabled = true)
+                localState.update {
+                    it.copy(
+                        pinPrompt = null,
+                        isParentalSessionUnlocked = false,
+                        statusMessage = "Parental PIN saved and protection enabled."
+                    )
+                }
+            }
+            return
+        }
+
+        val valid = repository.verifyPin(pin, uiState.value.settings.parentalPinHash)
+        if (!valid) {
+            localState.update {
+                it.copy(pinPrompt = prompt.copy(errorMessage = "Incorrect PIN. Please try again."))
+            }
+            return
+        }
+
+        // PIN Verified!
+        localState.update { it.copy(pinPrompt = null, isParentalSessionUnlocked = true) }
+        when (val action = prompt.pendingAction) {
+            is PinAction.PlayMedia -> executePlay(action.item, action.forceExternal)
+            is PinAction.OpenDetail -> localState.update { it.copy(selectedDetailItemId = action.item.id) }
+            is PinAction.OpenSeries -> localState.update { it.copy(selectedSeriesName = action.series.seriesName) }
+            PinAction.UnlockSession -> localState.update { it.copy(statusMessage = "Session unlocked.") }
+            PinAction.DisableParental -> viewModelScope.launch {
+                repository.setParentalEnabled(false)
+                localState.update { it.copy(statusMessage = "Parental Controls disabled.") }
+            }
+
+            PinAction.ToggleKidsMode -> viewModelScope.launch {
+                repository.setKidsMode(false)
+                localState.update { it.copy(statusMessage = "Kids Safe Mode turned off.") }
+            }
+
+            is PinAction.ToggleLockGroup -> viewModelScope.launch {
+                repository.toggleGroupLocked(action.group)
+            }
+
+            null -> Unit
+        }
+    }
+
+    fun dismissPinPrompt() {
+        localState.update { it.copy(pinPrompt = null) }
+    }
+
+    fun setPlayerMode(mode: PlayerMode) {
+        viewModelScope.launch {
+            repository.setPlayerMode(mode)
+        }
+    }
+
+    fun setPreferredExternalPackage(pkg: String) {
+        viewModelScope.launch {
+            repository.setPreferredExternalPackage(pkg)
+        }
+    }
+
+    fun setProfileName(name: String) {
+        viewModelScope.launch {
+            repository.setProfileName(name)
+        }
+    }
+
+    private fun buildSeriesGroups(episodes: List<MediaItemEntity>): List<SeriesGroup> {
+        return episodes
+            .groupBy { it.seriesName.ifBlank { it.title } }
+            .map { (name, eps) ->
+                val sorted = eps.sortedWith(compareBy<MediaItemEntity> { it.seasonNumber }.thenBy { it.episodeNumber })
+                val first = sorted.first()
+                SeriesGroup(
+                    seriesName = name,
+                    groupTitle = first.groupTitle,
+                    posterUrl = sorted.firstOrNull { it.logoUrl.isNotBlank() }?.logoUrl ?: "",
+                    year = first.year,
+                    ratingLabel = first.ratingLabel,
+                    description = first.description,
+                    isAdult = sorted.any { it.isAdult },
+                    isInWatchlist = sorted.any { it.isInWatchlist },
+                    episodes = sorted
+                )
+            }
+            .sortedBy { it.seriesName }
+    }
+
+    private data class BaseRepoData(
+        val playlists: List<PlaylistEntity>,
+        val items: List<MediaItemEntity>,
+        val watchlist: List<MediaItemEntity>,
+        val continueWatching: List<MediaItemEntity>,
+        val groups: List<String>
+    )
+}

@@ -1,0 +1,6 @@
+{
+  "name": "StreamFlix",
+  "description": "Netflix-style IPTV player for Android and Fire TV with Live TV, Movies, Series M3U loading, personalized watchlists, parental controls, and external player integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
