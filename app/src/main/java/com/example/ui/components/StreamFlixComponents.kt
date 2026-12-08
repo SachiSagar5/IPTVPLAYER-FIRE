@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.ContentType
 import com.example.data.model.ExternalPlayerInfo
@@ -139,18 +141,71 @@ fun ArtworkImage(
     fallbackRes: Int,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    isChannelLogoStyle: Boolean = false
 ) {
+    val context = LocalContext.current
     if (url.isBlank()) {
         Image(
             painter = painterResource(id = fallbackRes),
             contentDescription = contentDescription,
-            contentScale = contentScale,
+            contentScale = ContentScale.Crop,
             modifier = modifier
         )
+    } else if (isChannelLogoStyle) {
+        // Live TV channel logos (M3U tvg-logo / Stalker logo) look crisp centered over a dimmed broadcast backdrop;
+        // falls back cleanly to the dummy broadcast image if the logo URL fails to load.
+        val imageRequest = remember(url) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(true)
+                .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
+                .build()
+        }
+        Box(modifier = modifier) {
+            Image(
+                painter = painterResource(id = fallbackRes),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBlack.copy(alpha = 0.58f))
+            )
+            SubcomposeAsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxSize()
+                    .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 46.dp),
+                loading = {
+                    Box(modifier = Modifier.fillMaxSize())
+                },
+                error = {
+                    // Revert cleanly to full brightness dummy broadcast image on broken logo URL
+                    Image(
+                        painter = painterResource(id = fallbackRes),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            )
+        }
     } else {
+        val imageRequest = remember(url) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(true)
+                .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
+                .build()
+        }
         SubcomposeAsyncImage(
-            model = url,
+            model = imageRequest,
             contentDescription = contentDescription,
             contentScale = contentScale,
             modifier = modifier,
@@ -158,7 +213,7 @@ fun ArtworkImage(
                 Image(
                     painter = painterResource(id = fallbackRes),
                     contentDescription = null,
-                    contentScale = contentScale,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             },
@@ -166,7 +221,7 @@ fun ArtworkImage(
                 Image(
                     painter = painterResource(id = fallbackRes),
                     contentDescription = null,
-                    contentScale = contentScale,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -581,19 +636,21 @@ fun MediaPosterCard(
             fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
             contentDescription = displayTitle,
             modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
+            contentScale = ContentScale.Crop,
+            isChannelLogoStyle = item.contentType == ContentType.LIVE_TV
         )
 
-        // Bottom vignette for legibility
+        // Deep cinematic bottom vignette so movie/series/channel name is ALWAYS clearly legible on every card
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to ObsidianBlack.copy(alpha = 0.25f),
-                            0.45f to Color.Transparent,
-                            1.0f to ObsidianBlack.copy(alpha = 0.90f)
+                            0.0f to ObsidianBlack.copy(alpha = 0.28f),
+                            0.38f to Color.Transparent,
+                            0.72f to ObsidianBlack.copy(alpha = 0.72f),
+                            1.0f to ObsidianBlack.copy(alpha = 0.96f)
                         )
                     )
                 )
@@ -654,31 +711,31 @@ fun MediaPosterCard(
             }
         }
 
-        // Title overlay inside card bottom
+        // Always-visible Movie / Series / Channel Name + Subtitle overlay at card bottom
+        val cardSubtitle = subtitleOverride?.takeIf { it.isNotBlank() }
+            ?: when (item.contentType) {
+                ContentType.LIVE_TV -> item.groupTitle
+                ContentType.MOVIE -> listOf(item.year, item.groupTitle).filter { it.isNotBlank() }.joinToString(" · ")
+                ContentType.SERIES -> item.groupTitle
+            }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .padding(horizontal = 9.dp, vertical = 9.dp)
         ) {
             Text(
                 text = displayTitle,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
                 color = PureWhite,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!subtitleOverride.isNullOrBlank()) {
+            if (cardSubtitle.isNotBlank()) {
                 Text(
-                    text = subtitleOverride,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (isWidescreen) {
-                Text(
-                    text = item.groupTitle,
+                    text = cardSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverText,
                     maxLines = 1,

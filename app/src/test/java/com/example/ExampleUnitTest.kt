@@ -62,5 +62,24 @@ class ExampleUnitTest {
         val liveChannel = movie.copy(contentType = ContentType.LIVE_TV)
         assertFalse(liveChannel.hasResumePosition)
     }
+
+    @Test
+    fun stalkerClient_serializesAndParsesHeaders() {
+        val raw = StalkerPortalClient.serializeHeaders(
+            linkedMapOf(
+                "Cookie" to "mac=00%3A1A%3A79%3A00%3A00%3A01; PHPSESSID=abc123",
+                "Referer" to "http://portal.example.com/stalker_portal/c/",
+                "Authorization" to "Bearer tok_xyz",
+                "X-User-Agent" to StalkerPortalClient.MAG_X_USER_AGENT
+            )
+        )
+        val parsed = StalkerPortalClient.parseHeaders(raw)
+        assertEquals("http://portal.example.com/stalker_portal/c/", parsed["Referer"])
+        assertEquals("Bearer tok_xyz", parsed["Authorization"])
+        assertEquals(StalkerPortalClient.MAG_X_USER_AGENT, parsed["X-User-Agent"])
+
+        val legacyCookie = StalkerPortalClient.parseHeaders("mac=00%3A1A%3A79%3A00%3A00%3A01; stb_lang=en")
+        assertEquals("mac=00%3A1A%3A79%3A00%3A00%3A01; stb_lang=en", legacyCookie["Cookie"])
+    }
 }
 

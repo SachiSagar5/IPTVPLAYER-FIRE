@@ -192,7 +192,10 @@ class IptvRepository(
         }
     }
 
-    suspend fun resolveStreamItemForPlayback(item: MediaItemEntity): Result<MediaItemEntity> =
+    suspend fun resolveStreamItemForPlayback(
+        item: MediaItemEntity,
+        forceRefresh: Boolean = false
+    ): Result<MediaItemEntity> =
         withContext(Dispatchers.IO) {
             if (!item.isStalkerDynamicLink) {
                 return@withContext Result.success(item)
@@ -203,12 +206,17 @@ class IptvRepository(
                 if (playlist.sourceType != PlaylistSourceType.STALKER_PORTAL) {
                     return@runCatching item
                 }
-                val (resolvedUrl, cookieHeader) = stalkerClient.resolvePlayableStreamUrl(
+                val resolved = stalkerClient.resolvePlayableStreamUrl(
                     creds = playlist.toStalkerCredentials(),
-                    item = item
+                    item = item,
+                    forceRefresh = forceRefresh
                 )
-                if (resolvedUrl.isNotBlank()) {
-                    item.copy(streamUrl = resolvedUrl, extraHeaders = cookieHeader)
+                if (resolved.streamUrl.isNotBlank()) {
+                    item.copy(
+                        streamUrl = resolved.streamUrl,
+                        userAgent = resolved.userAgent,
+                        extraHeaders = resolved.serializedHeaders()
+                    )
                 } else {
                     item
                 }

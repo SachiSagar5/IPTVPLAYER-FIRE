@@ -60,13 +60,27 @@ object M3uParser {
                     }
 
                     currentTvgId = attrs["tvg-id"] ?: ""
-                    currentLogo = attrs["tvg-logo"] ?: attrs["logo"] ?: ""
+                    currentLogo = sanitizeLogoUrl(
+                        attrs["tvg-logo"]
+                            ?: attrs["logo"]
+                            ?: attrs["tvg-icon"]
+                            ?: attrs["channel-logo"]
+                            ?: attrs["poster"]
+                            ?: attrs["cover"]
+                            ?: attrs["icon"]
+                            ?: ""
+                    )
                     currentGroup = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: "General"
                     currentChno = attrs["tvg-chno"]?.toIntOrNull() ?: (results.size + 1)
                     currentTypeHint = attrs["tvg-type"] ?: attrs["content-type"] ?: ""
                     currentDescription = attrs["tvg-desc"] ?: attrs["description"] ?: ""
                     currentRating = attrs["tvg-rating"] ?: ""
                     currentTitle = displayTitle.ifBlank { attrs["tvg-name"] ?: "Channel ${results.size + 1}" }
+                }
+
+                trimmed.startsWith("#EXTIMG:", ignoreCase = true) -> {
+                    val img = sanitizeLogoUrl(trimmed.substringAfter(":").trim())
+                    if (img.isNotBlank()) currentLogo = img
                 }
 
                 trimmed.startsWith("#EXTGRP:", ignoreCase = true) -> {
@@ -130,6 +144,22 @@ object M3uParser {
             }
         }
         return -1
+    }
+
+    private fun sanitizeLogoUrl(raw: String): String {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank() ||
+            cleaned.equals("null", ignoreCase = true) ||
+            cleaned.equals("none", ignoreCase = true) ||
+            cleaned.equals("n/a", ignoreCase = true)
+        ) {
+            return ""
+        }
+        return if (cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true)) {
+            cleaned
+        } else {
+            ""
+        }
     }
 
     private fun extractTitleFromUrl(url: String, index: Int): String {

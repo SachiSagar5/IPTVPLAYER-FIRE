@@ -420,14 +420,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun resolveAndPlayBuiltIn(item: MediaItemEntity) {
+    private fun resolveAndPlayBuiltIn(item: MediaItemEntity, forceRefresh: Boolean = false) {
         if (!item.isStalkerDynamicLink) {
             localState.update { it.copy(activePlayerItem = item, externalChooserItem = null) }
             return
         }
         viewModelScope.launch {
             localState.update { it.copy(isResolvingStream = true, externalChooserItem = null) }
-            val resolved = repository.resolveStreamItemForPlayback(item)
+            val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
             val playable = resolved.getOrDefault(item)
             localState.update {
                 it.copy(
@@ -437,6 +437,22 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                         "Stalker link fallback used: ${err.localizedMessage ?: "token refresh failed"}"
                     }
                 )
+            }
+        }
+    }
+
+    fun refreshActiveStreamForRetry(item: MediaItemEntity) {
+        if (!item.isStalkerDynamicLink) return
+        viewModelScope.launch {
+            val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = true)
+            resolved.onSuccess { refreshed ->
+                localState.update { state ->
+                    if (state.activePlayerItem?.id == item.id) {
+                        state.copy(activePlayerItem = refreshed)
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }

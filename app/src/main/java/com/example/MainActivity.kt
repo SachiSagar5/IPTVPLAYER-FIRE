@@ -436,6 +436,7 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 item = playerItem,
                 onSaveProgress = viewModel::savePlaybackProgress,
                 onOpenExternal = { item -> viewModel.openExternalPlayerChooser(item) },
+                onRefreshStreamLink = viewModel::refreshActiveStreamForRetry,
                 onZapLiveChannel = viewModel::zapLiveChannel,
                 onZapToChannelNumber = viewModel::zapToChannelNumber,
                 onSwitchEpisode = viewModel::switchSeriesEpisode,

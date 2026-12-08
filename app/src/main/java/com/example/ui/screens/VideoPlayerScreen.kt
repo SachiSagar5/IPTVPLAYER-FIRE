@@ -15,9 +15,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +38,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -72,11 +74,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -84,6 +89,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -91,6 +97,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
+import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.isConfirmKey
 import com.example.ui.components.netflixTvFocusable
@@ -113,6 +120,7 @@ fun VideoPlayerScreen(
     item: MediaItemEntity,
     onSaveProgress: (Long, Long, Long) -> Unit,
     onOpenExternal: (MediaItemEntity) -> Unit,
+    onRefreshStreamLink: (MediaItemEntity) -> Unit,
     onZapLiveChannel: (Int) -> MediaItemEntity?,
     onZapToChannelNumber: (Int) -> MediaItemEntity?,
     onSwitchEpisode: (Int) -> MediaItemEntity?,
@@ -125,19 +133,25 @@ fun VideoPlayerScreen(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryAttempt by remember(item.id, item.streamUrl) { mutableIntStateOf(0) }
+    var hasRefreshedToken by remember(item.id) { mutableStateOf(false) }
+    var consecutiveLiveErrorSkips by remember { mutableIntStateOf(0) }
     var showHud by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
 
-    // Animated Remote Feedback OSDs
+    // Animated Remote & Netflix-Style Seek Feedback OSDs
     var remoteToastText by remember { mutableStateOf<String?>(null) }
     var remoteToastTick by remember { mutableIntStateOf(0) }
     var seekFeedbackSide by remember { mutableStateOf<Int?>(null) } // -1 left, +1 right
+    var accumulatedSeekSec by remember { mutableIntStateOf(0) }
     var seekFeedbackTick by remember { mutableIntStateOf(0) }
+    var showQuickSeekScrubBar by remember { mutableStateOf(false) }
+    var isScrubberFocused by remember { mutableStateOf(false) }
     var channelDigitBuffer by remember { mutableStateOf("") }
     var showChannelZapBanner by remember { mutableStateOf(item.contentType == ContentType.LIVE_TV) }
 
-    var currentPositionMs by remember { mutableLongStateOf(item.lastPositionMs) }
-    var durationMs by remember { mutableLongStateOf(item.durationMs) }
+    var currentPositionMs by remember(item.id) { mutableLongStateOf(item.lastPositionMs) }
+    var durationMs by remember(item.id) { mutableLongStateOf(item.durationMs) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragPos by remember { mutableFloatStateOf(0f) }
 
@@ -158,18 +172,59 @@ fun VideoPlayerScreen(
         remoteToastTick++
     }
 
-    val exoPlayer = remember(item.id, item.streamUrl) {
+    val exoPlayer = remember(item.id, item.streamUrl, retryAttempt) {
+        val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
+        val initialHost = runCatching { android.net.Uri.parse(item.streamUrl).host.orEmpty() }.getOrDefault("")
+
+        // Progressive header profiles to defeat IPTV / Stalker / CDN HTTP 403 rejections:
+        // Profile 0: Full portal/M3U headers (with redirect-safe host scoping for Cookie & Authorization)
+        // Profile 1: Lavf player UA (native MAG250 ffmpeg UA) + Referer, without portal Cookie/Auth
+        // Profile 2: Clean VLC player UA without custom portal headers
+        val resolvedUserAgent = when (retryAttempt) {
+            0 -> item.userAgent.ifBlank { "VLC/3.0.18 LibVLC/3.0.18" }
+            1 -> "Lavf/58.76.100"
+            else -> "VLC/3.0.18 LibVLC/3.0.18"
+        }
+
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val original = chain.request()
+                val reqHost = original.url.host
+                val builder = original.newBuilder()
+                // Prevent leaking portal Cookie/Authorization to third-party CDN hosts on 302 redirects
+                if (initialHost.isNotBlank() && !reqHost.equals(initialHost, ignoreCase = true)) {
+                    builder.removeHeader("Cookie")
+                    builder.removeHeader("Authorization")
+                }
+                chain.proceed(builder.build())
+            }
             .build()
 
+        val requestHeaders = linkedMapOf<String, String>()
+        when (retryAttempt) {
+            0 -> {
+                requestHeaders.putAll(parsedHeaders)
+                if (!requestHeaders.containsKey("Accept")) {
+                    requestHeaders["Accept"] = "*/*"
+                }
+            }
+            1 -> {
+                parsedHeaders["Referer"]?.let { requestHeaders["Referer"] = it }
+                requestHeaders["Accept"] = "*/*"
+            }
+            else -> {
+                requestHeaders["Accept"] = "*/*"
+            }
+        }
+
         val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
-            setUserAgent(item.userAgent.ifBlank { "StreamFlixIPTV/1.0 (Android TV; ExoPlayer)" })
-            if (item.extraHeaders.isNotBlank()) {
-                setDefaultRequestProperties(mapOf("Cookie" to item.extraHeaders))
+            setUserAgent(resolvedUserAgent)
+            if (requestHeaders.isNotEmpty()) {
+                setDefaultRequestProperties(requestHeaders)
             }
         }
 
@@ -223,11 +278,15 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-clear seek feedback burst
+    // Auto-clear seek feedback burst & mini scrub preview bar
     LaunchedEffect(seekFeedbackTick) {
         if (seekFeedbackSide != null) {
-            delay(750L)
+            showQuickSeekScrubBar = true
+            delay(1100L)
             seekFeedbackSide = null
+            accumulatedSeekSec = 0
+            delay(650L)
+            showQuickSeekScrubBar = false
         }
     }
 
@@ -238,6 +297,7 @@ fun VideoPlayerScreen(
             val targetCh = channelDigitBuffer.toIntOrNull()
             channelDigitBuffer = ""
             if (targetCh != null) {
+                consecutiveLiveErrorSkips = 0
                 val zapped = onZapToChannelNumber(targetCh)
                 if (zapped == null) {
                     showToast("Channel #$targetCh not found")
@@ -261,13 +321,55 @@ fun VideoPlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
+                    consecutiveLiveErrorSkips = 0
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val httpCode = findHttpStatusCode(error)
+                if (httpCode == 403 || httpCode == 401 || httpCode == 410) {
+                    if (retryAttempt < 2) {
+                        isBuffering = true
+                        errorMessage = null
+                        retryAttempt += 1
+                        showToast(
+                            if (retryAttempt == 1) "Switching to MAG player profile…"
+                            else "Trying clean stream headers…"
+                        )
+                        return
+                    }
+                    if (item.isStalkerDynamicLink && !hasRefreshedToken) {
+                        hasRefreshedToken = true
+                        isBuffering = true
+                        errorMessage = null
+                        retryAttempt = 0
+                        showToast("Refreshing Stalker portal token…")
+                        onRefreshStreamLink(item)
+                        return
+                    }
+                }
+
+                // Auto-skip to next Live TV channel when a live broadcast fails to play
+                if (item.contentType == ContentType.LIVE_TV && consecutiveLiveErrorSkips < 5) {
+                    val nextChannel = onZapLiveChannel(+1)
+                    if (nextChannel != null && nextChannel.id != item.id) {
+                        consecutiveLiveErrorSkips += 1
+                        errorMessage = null
+                        isBuffering = true
+                        showChannelZapBanner = true
+                        showToast("Channel unavailable · Auto-skipping to ${nextChannel.title}")
+                        return
+                    }
+                }
+
                 isBuffering = false
-                errorMessage = error.localizedMessage ?: "Unable to play this stream in built-in player."
+                errorMessage = when (httpCode) {
+                    403 -> "Stream server denied access (HTTP 403). Your portal token may be active on another device or blocked—tap Retry or try External Player."
+                    401 -> "Stream authorization expired (HTTP 401). Tap Retry to refresh your portal session."
+                    404 -> "Stream link not found (HTTP 404). This channel or VOD item may be offline."
+                    else -> error.localizedMessage ?: "Unable to play this stream in built-in player."
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -307,6 +409,25 @@ fun VideoPlayerScreen(
 
     val isLive = item.contentType == ContentType.LIVE_TV || exoPlayer.isCurrentMediaItemLive
 
+    // Netflix-style progressive seek (accumulates -10s/-20s/-30s or +10s/+20s/+30s across rapid taps/presses)
+    val performVodSeek: (Long) -> Unit = { deltaMs ->
+        if (!isLive) {
+            val side = if (deltaMs < 0L) -1 else +1
+            val stepSec = (kotlin.math.abs(deltaMs) / 1000L).toInt()
+            accumulatedSeekSec = if (seekFeedbackSide == side) accumulatedSeekSec + stepSec else stepSec
+            seekFeedbackSide = side
+            seekFeedbackTick++
+
+            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val targetMs = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, maxDur)
+            exoPlayer.seekTo(targetMs)
+            currentPositionMs = targetMs
+            if (durationMs > 0L) {
+                onSaveProgress(item.id, targetMs, durationMs)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -327,6 +448,7 @@ fun VideoPlayerScreen(
                         // Channel Up / Next Channel (Live TV) or HUD reveal
                         code == KeyEvent.KEYCODE_CHANNEL_UP ||
                             (code == KeyEvent.KEYCODE_DPAD_UP && !showHud && isLive) -> {
+                            consecutiveLiveErrorSkips = 0
                             val next = onZapLiveChannel(+1)
                             if (next != null) showChannelZapBanner = true
                             true
@@ -335,6 +457,7 @@ fun VideoPlayerScreen(
                         // Channel Down / Previous Channel (Live TV)
                         code == KeyEvent.KEYCODE_CHANNEL_DOWN ||
                             (code == KeyEvent.KEYCODE_DPAD_DOWN && !showHud && isLive) -> {
+                            consecutiveLiveErrorSkips = 0
                             val prev = onZapLiveChannel(-1)
                             if (prev != null) showChannelZapBanner = true
                             true
@@ -375,13 +498,12 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Rewind 10s
+                        // Rewind 10s (Netflix-style progressive seek on VOD)
                         code == KeyEvent.KEYCODE_MEDIA_REWIND ||
-                            (code == KeyEvent.KEYCODE_DPAD_LEFT && !showHud) -> {
+                            (code == KeyEvent.KEYCODE_DPAD_LEFT && (!showHud || isScrubberFocused)) -> {
                             if (!isLive) {
-                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                seekFeedbackSide = -1
-                                seekFeedbackTick++
+                                performVodSeek(-10_000L)
+                                if (showHud) hudInteractionTick++
                             } else {
                                 showHud = true
                                 hudInteractionTick++
@@ -389,13 +511,12 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Fast Forward 10s
+                        // Fast Forward 10s (Netflix-style progressive seek on VOD)
                         code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
-                            (code == KeyEvent.KEYCODE_DPAD_RIGHT && !showHud) -> {
+                            (code == KeyEvent.KEYCODE_DPAD_RIGHT && (!showHud || isScrubberFocused)) -> {
                             if (!isLive) {
-                                exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
-                                seekFeedbackSide = +1
-                                seekFeedbackTick++
+                                performVodSeek(+10_000L)
+                                if (showHud) hudInteractionTick++
                             } else {
                                 showHud = true
                                 hudInteractionTick++
@@ -406,6 +527,7 @@ fun VideoPlayerScreen(
                         // Next / Previous Episode or Channel
                         code == KeyEvent.KEYCODE_MEDIA_NEXT -> {
                             if (isLive) {
+                                consecutiveLiveErrorSkips = 0
                                 onZapLiveChannel(+1)
                             } else {
                                 val nextEp = onSwitchEpisode(+1)
@@ -416,6 +538,7 @@ fun VideoPlayerScreen(
 
                         code == KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                             if (isLive) {
+                                consecutiveLiveErrorSkips = 0
                                 onZapLiveChannel(-1)
                             } else {
                                 val prevEp = onSwitchEpisode(-1)
@@ -446,6 +569,7 @@ fun VideoPlayerScreen(
                             if (channelDigitBuffer.isNotEmpty()) {
                                 val ch = channelDigitBuffer.toIntOrNull()
                                 channelDigitBuffer = ""
+                                consecutiveLiveErrorSkips = 0
                                 if (ch != null && onZapToChannelNumber(ch) == null) {
                                     showToast("Channel #$ch not found")
                                 }
@@ -475,12 +599,25 @@ fun VideoPlayerScreen(
                     false
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                showHud = !showHud
-                hudInteractionTick++
+            .pointerInput(isLive, item.id) {
+                detectTapGestures(
+                    onTap = {
+                        showHud = !showHud
+                        hudInteractionTick++
+                    },
+                    onDoubleTap = { offset ->
+                        if (!isLive) {
+                            if (offset.x < size.width / 2f) {
+                                performVodSeek(-10_000L)
+                            } else {
+                                performVodSeek(+10_000L)
+                            }
+                        } else {
+                            showHud = !showHud
+                            hudInteractionTick++
+                        }
+                    }
+                )
             }
             .testTag("video_player_root")
     ) {
@@ -512,59 +649,125 @@ fun VideoPlayerScreen(
             )
         }
 
-        // Animated Left / Right Seek Burst Indicator (-10s / +10s)
+        // Animated Netflix-Style Left / Right Double-Tap & Remote Seek Burst (-10s/-20s/+10s/+20s)
         AnimatedVisibility(
             visible = seekFeedbackSide == -1,
-            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.75f),
-            exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.15f),
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.78f),
+            exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.12f),
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 52.dp)
         ) {
             Surface(
                 shape = CircleShape,
-                color = ObsidianBlack.copy(alpha = 0.75f),
-                border = BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.6f))
+                color = ObsidianBlack.copy(alpha = 0.80f),
+                border = BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.65f))
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Replay10,
                         contentDescription = null,
                         tint = PureWhite,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     )
-                    Text("-10s", style = MaterialTheme.typography.labelMedium, color = PureWhite)
+                    Text(
+                        text = "-${accumulatedSeekSec.coerceAtLeast(10)}s",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
                 }
             }
         }
 
         AnimatedVisibility(
             visible = seekFeedbackSide == +1,
-            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.75f),
-            exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.15f),
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.78f),
+            exit = fadeOut(tween(240)) + scaleOut(targetScale = 1.12f),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 52.dp)
         ) {
             Surface(
                 shape = CircleShape,
-                color = ObsidianBlack.copy(alpha = 0.75f),
-                border = BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.6f))
+                color = ObsidianBlack.copy(alpha = 0.80f),
+                border = BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.65f))
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Forward10,
                         contentDescription = null,
                         tint = PureWhite,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     )
-                    Text("+10s", style = MaterialTheme.typography.labelMedium, color = PureWhite)
+                    Text(
+                        text = "+${accumulatedSeekSec.coerceAtLeast(10)}s",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                }
+            }
+        }
+
+        // Netflix Mini Seek Scrub Bar (appears briefly at bottom when seeking while full HUD is hidden)
+        AnimatedVisibility(
+            visible = showQuickSeekScrubBar && !showHud && !isLive && durationMs > 0L && errorMessage == null,
+            enter = fadeIn(tween(140)) + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut(tween(220)) + slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 22.dp)
+        ) {
+            val progressFrac = (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianBlack.copy(alpha = 0.86f),
+                border = BorderStroke(1.dp, SubtleBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatDuration(currentPositionMs),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "-${formatDuration((durationMs - currentPositionMs).coerceAtLeast(0L))}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SilverText
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(PureWhite.copy(alpha = 0.25f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFrac)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(NetflixCrimson)
+                        )
+                    }
                 }
             }
         }
@@ -719,14 +922,35 @@ fun VideoPlayerScreen(
                             onClick = {
                                 errorMessage = null
                                 isBuffering = true
-                                exoPlayer.prepare()
-                                exoPlayer.play()
+                                consecutiveLiveErrorSkips = 0
+                                if (item.isStalkerDynamicLink) {
+                                    hasRefreshedToken = false
+                                    retryAttempt = 0
+                                    onRefreshStreamLink(item)
+                                } else {
+                                    retryAttempt = (retryAttempt + 1) % 3
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = ObsidianBlack)
                         ) {
                             Icon(imageVector = Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Retry")
+                        }
+                        if (isLive) {
+                            Button(
+                                onClick = {
+                                    errorMessage = null
+                                    isBuffering = true
+                                    consecutiveLiveErrorSkips = 0
+                                    onZapLiveChannel(+1)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite)
+                            ) {
+                                Icon(imageVector = Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Next Channel")
+                            }
                         }
                         OutlinedButton(
                             onClick = {
@@ -940,11 +1164,11 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Center Playback Controls (fully D-pad focusable!)
+                // Center Playback Controls (fully D-pad focusable, Netflix-style seek buttons for VOD!)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     if (isLive) {
                         Box(
@@ -954,6 +1178,7 @@ fun VideoPlayerScreen(
                                     shape = CircleShape,
                                     focusedScale = 1.14f,
                                     onClick = {
+                                        consecutiveLiveErrorSkips = 0
                                         onZapLiveChannel(-1)
                                         hudInteractionTick++
                                     }
@@ -969,27 +1194,58 @@ fun VideoPlayerScreen(
                             )
                         }
                     } else {
+                        // -30s Quick Rewind
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(48.dp)
                                 .netflixTvFocusable(
                                     shape = CircleShape,
                                     focusedScale = 1.14f,
                                     onClick = {
-                                        exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                        seekFeedbackSide = -1
-                                        seekFeedbackTick++
+                                        performVodSeek(-30_000L)
                                         hudInteractionTick++
                                     }
                                 )
-                                .background(ObsidianBlack.copy(alpha = 0.6f)),
+                                .background(ObsidianBlack.copy(alpha = 0.55f))
+                                .testTag("player_rewind_30_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Filled.FastRewind,
+                                    contentDescription = "Rewind 30 seconds",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "30s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilverText
+                                )
+                            }
+                        }
+
+                        // -10s Netflix Rewind
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .netflixTvFocusable(
+                                    shape = CircleShape,
+                                    focusedScale = 1.14f,
+                                    onClick = {
+                                        performVodSeek(-10_000L)
+                                        hudInteractionTick++
+                                    }
+                                )
+                                .background(ObsidianBlack.copy(alpha = 0.65f))
+                                .testTag("player_rewind_10_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Replay10,
                                 contentDescription = "Rewind 10 seconds",
                                 tint = PureWhite,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                     }
@@ -1027,6 +1283,7 @@ fun VideoPlayerScreen(
                                     shape = CircleShape,
                                     focusedScale = 1.14f,
                                     onClick = {
+                                        consecutiveLiveErrorSkips = 0
                                         onZapLiveChannel(+1)
                                         hudInteractionTick++
                                     }
@@ -1042,28 +1299,59 @@ fun VideoPlayerScreen(
                             )
                         }
                     } else {
+                        // +10s Netflix Fast Forward
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(58.dp)
                                 .netflixTvFocusable(
                                     shape = CircleShape,
                                     focusedScale = 1.14f,
                                     onClick = {
-                                        exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
-                                        seekFeedbackSide = +1
-                                        seekFeedbackTick++
+                                        performVodSeek(+10_000L)
                                         hudInteractionTick++
                                     }
                                 )
-                                .background(ObsidianBlack.copy(alpha = 0.6f)),
+                                .background(ObsidianBlack.copy(alpha = 0.65f))
+                                .testTag("player_forward_10_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Forward10,
                                 contentDescription = "Forward 10 seconds",
                                 tint = PureWhite,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(32.dp)
                             )
+                        }
+
+                        // +30s Quick Fast Forward
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .netflixTvFocusable(
+                                    shape = CircleShape,
+                                    focusedScale = 1.14f,
+                                    onClick = {
+                                        performVodSeek(+30_000L)
+                                        hudInteractionTick++
+                                    }
+                                )
+                                .background(ObsidianBlack.copy(alpha = 0.55f))
+                                .testTag("player_forward_30_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Filled.FastForward,
+                                    contentDescription = "Forward 30 seconds",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "30s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilverText
+                                )
+                            }
                         }
                     }
                 }
@@ -1141,46 +1429,102 @@ fun VideoPlayerScreen(
                         }
 
                         if (durationMs > 0L) {
+                            val previewPosMs = if (isDraggingSlider) {
+                                (sliderDragPos * durationMs).toLong()
+                            } else {
+                                currentPositionMs
+                            }
                             val sliderValue = if (isDraggingSlider) {
                                 sliderDragPos
                             } else {
                                 (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                             }
-                            Slider(
-                                value = sliderValue,
-                                onValueChange = { fraction ->
-                                    isDraggingSlider = true
-                                    sliderDragPos = fraction
-                                    hudInteractionTick++
-                                },
-                                onValueChangeFinished = {
-                                    val targetMs = (sliderDragPos * durationMs).toLong()
-                                    exoPlayer.seekTo(targetMs)
-                                    currentPositionMs = targetMs
-                                    isDraggingSlider = false
-                                    onSaveProgress(item.id, targetMs, durationMs)
-                                    hudInteractionTick++
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = NetflixCrimson,
-                                    activeTrackColor = NetflixCrimson,
-                                    inactiveTrackColor = PureWhite.copy(alpha = 0.30f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+
+                            // Floating Netflix Scrub Preview Pill when dragging or D-pad scrubbing
+                            if (isDraggingSlider || isScrubberFocused || seekFeedbackSide != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ObsidianBlack.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, NetflixCrimson),
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = formatDuration(previewPosMs),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = PureWhite
+                                        )
+                                        Text(
+                                            text = if (isScrubberFocused) "◀/▶ Seek ±10s" else "Remaining -${formatDuration((durationMs - previewPosMs).coerceAtLeast(0L))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SilverText
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        width = if (isScrubberFocused) 2.dp else 0.dp,
+                                        color = if (isScrubberFocused) PureWhite else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .background(
+                                        if (isScrubberFocused) ObsidianBlack.copy(alpha = 0.45f) else Color.Transparent
+                                    )
+                                    .onFocusChanged { isScrubberFocused = it.hasFocus }
+                                    .padding(horizontal = if (isScrubberFocused) 8.dp else 0.dp)
+                            ) {
+                                Slider(
+                                    value = sliderValue,
+                                    onValueChange = { fraction ->
+                                        isDraggingSlider = true
+                                        sliderDragPos = fraction
+                                        hudInteractionTick++
+                                    },
+                                    onValueChangeFinished = {
+                                        val targetMs = (sliderDragPos * durationMs).toLong()
+                                        exoPlayer.seekTo(targetMs)
+                                        currentPositionMs = targetMs
+                                        isDraggingSlider = false
+                                        onSaveProgress(item.id, targetMs, durationMs)
+                                        hudInteractionTick++
+                                    },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = NetflixCrimson,
+                                        activeTrackColor = NetflixCrimson,
+                                        inactiveTrackColor = PureWhite.copy(alpha = 0.30f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("player_seek_slider")
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = formatDuration(
-                                        if (isDraggingSlider) (sliderDragPos * durationMs).toLong() else currentPositionMs
-                                    ),
+                                    text = formatDuration(previewPosMs),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = PureWhite
                                 )
                                 Text(
-                                    text = formatDuration(durationMs),
+                                    text = "Double-tap or ◀/▶ to seek ±10s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilverText.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = "-${formatDuration((durationMs - previewPosMs).coerceAtLeast(0L))}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = SilverText
                                 )
@@ -1203,4 +1547,18 @@ private fun formatDuration(ms: Long): String {
     } else {
         "%02d:%02d".format(mins, secs)
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun findHttpStatusCode(error: Throwable?): Int? {
+    var cursor = error
+    var depth = 0
+    while (cursor != null && depth < 10) {
+        if (cursor is HttpDataSource.InvalidResponseCodeException) {
+            return cursor.responseCode
+        }
+        cursor = cursor.cause
+        depth++
+    }
+    return null
 }

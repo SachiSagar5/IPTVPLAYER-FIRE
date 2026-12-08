@@ -40,6 +40,14 @@ data class StalkerSyncResult(
     val items: List<MediaItemEntity>
 )
 
+data class StalkerResolvedStream(
+    val streamUrl: String,
+    val headers: Map<String, String>,
+    val userAgent: String = StalkerPortalClient.MAG_USER_AGENT
+) {
+    fun serializedHeaders(): String = StalkerPortalClient.serializeHeaders(headers)
+}
+
 /**
  * Stalker / Ministra MAG STB Middleware Client modeled after 4gray/iptvnator.
  *
@@ -131,6 +139,34 @@ class StalkerPortalClient {
                     it.startsWith("http://", true) || it.startsWith("https://", true)
                 } ?: trimmed
             }
+        }
+
+        fun serializeHeaders(headers: Map<String, String>): String =
+            headers.entries
+                .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+                .joinToString("\n") { "${it.key}: ${it.value}" }
+
+        fun parseHeaders(raw: String): Map<String, String> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return emptyMap()
+            val result = linkedMapOf<String, String>()
+            val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            var matchedStructured = false
+            for (line in lines) {
+                val colonIdx = line.indexOf(':')
+                if (colonIdx > 0) {
+                    val key = line.substring(0, colonIdx).trim()
+                    val value = line.substring(colonIdx + 1).trim()
+                    if (key.all { it.isLetterOrDigit() || it == '-' } && value.isNotEmpty()) {
+                        result[key] = value
+                        matchedStructured = true
+                    }
+                }
+            }
+            if (!matchedStructured) {
+                result["Cookie"] = trimmed
+            }
+            return result
         }
 
         private fun hashHex(algorithm: String, input: String): String {
@@ -435,14 +471,16 @@ class StalkerPortalClient {
 
     /**
      * Resolves a fresh playable stream URL via Stalker `create_link` right before playback.
-     * Returns Pair(playableUrl, cookieHeader).
+     * Returns [StalkerResolvedStream] with full portal headers (Cookie, Referer, Authorization, X-User-Agent)
+     * so ExoPlayer does not receive HTTP 403 from header-checked Stalker / Ministra streams.
      */
     fun resolvePlayableStreamUrl(
         creds: StalkerCredentials,
-        item: MediaItemEntity
-    ): Pair<String, String> {
+        item: MediaItemEntity,
+        forceRefresh: Boolean = false
+    ): StalkerResolvedStream {
         val directFallback = cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
-        var session = authenticate(creds)
+        var session = authenticate(creds, forceRefresh = forceRefresh)
 
         val resolved = runCatching {
             resolveWithSession(session, item)
@@ -452,7 +490,30 @@ class StalkerPortalClient {
             resolveWithSession(session, item)
         }
 
-        return Pair(resolved.ifBlank { directFallback }, session.cookieHeader)
+        val finalUrl = rewriteLocalhostIfNeeded(resolved.ifBlank { directFallback }, session.endpointUrl)
+        val headers = linkedMapOf(
+            "Cookie" to session.cookieHeader,
+            "Referer" to session.refererUrl,
+            "Authorization" to "Bearer ${session.token}",
+            "X-User-Agent" to MAG_X_USER_AGENT,
+            "Accept" to "*/*"
+        )
+        return StalkerResolvedStream(
+            streamUrl = finalUrl,
+            headers = headers,
+            userAgent = MAG_USER_AGENT
+        )
+    }
+
+    private fun rewriteLocalhostIfNeeded(url: String, endpointUrl: String): String {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://localhost") && !lower.startsWith("http://127.0.0.1")) {
+            return url
+        }
+        val origin = extractOrigin(endpointUrl)
+        val path = url.substringAfter("localhost", "").ifBlank { url.substringAfter("127.0.0.1", "") }
+        val cleanPath = path.replaceFirst(Regex("^:\\d+"), "")
+        return if (cleanPath.startsWith("/")) "$origin$cleanPath" else "$origin/$cleanPath"
     }
 
     private fun resolveWithSession(session: StalkerSession, item: MediaItemEntity): String {
@@ -485,14 +546,25 @@ class StalkerPortalClient {
         }
 
         val encodedCmd = urlEncode(cmdToUse)
-        val createLinkUrl =
+        val createLinkUrl = if (targetType == "itv") {
+            "${session.endpointUrl}?type=itv&action=create_link&cmd=$encodedCmd&series=&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0&JsHttpRequest=1-xml"
+        } else {
             "${session.endpointUrl}?type=$targetType&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
+        }
 
         val json = executeAuthedGet(createLinkUrl, session)
         val resolvedCmd = json.optJSONObject("js")?.optString("cmd").orEmpty()
         var cleaned = cleanCmdUrl(resolvedCmd)
 
-        // Fallback: if series create_link under type=vod returned empty, try type=series
+        // Fallback 1: retry ITV with forced_storage=undefined if forced_storage=0 returned blank
+        if (cleaned.isBlank() && targetType == "itv") {
+            val altItvUrl =
+                "${session.endpointUrl}?type=itv&action=create_link&cmd=$encodedCmd&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
+            val altJson = executeAuthedGet(altItvUrl, session)
+            cleaned = cleanCmdUrl(altJson.optJSONObject("js")?.optString("cmd").orEmpty())
+        }
+
+        // Fallback 2: if series create_link under type=vod returned empty, try type=series
         if (cleaned.isBlank() && item.contentType == ContentType.SERIES) {
             val altUrl =
                 "${session.endpointUrl}?type=series&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
@@ -574,7 +646,8 @@ class StalkerPortalClient {
 
             val genreId = obj.optString("tv_genre_id")
             val group = genres[genreId]?.takeIf { it.isNotBlank() } ?: "Stalker Live TV"
-            val logo = resolveLogoUrl(obj.optString("logo"), baseHost)
+            val rawLogo = firstNonBlankField(obj, "logo", "logo_url", "pic", "icon")
+            val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = true)
             val chNum = obj.optString("number").toIntOrNull() ?: (out.size + 1)
             val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
 
@@ -626,7 +699,8 @@ class StalkerPortalClient {
                     val catId = obj.optString("category_id")
                     val group = genres[catId]?.takeIf { it.isNotBlank() }
                         ?: if (isSeriesFlag) "Stalker Series" else "Stalker Movies"
-                    val logo = resolveLogoUrl(obj.optString("screenshot_uri"), baseHost)
+                    val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
+                    val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
                     val year = obj.optString("year").trim()
                     val desc = obj.optString("description").trim()
                         .ifBlank { "On-demand title from Stalker Portal ($group)." }
@@ -714,7 +788,8 @@ class StalkerPortalClient {
 
                     val catId = obj.optString("category_id")
                     val group = genres[catId]?.takeIf { it.isNotBlank() } ?: "Stalker Series"
-                    val logo = resolveLogoUrl(obj.optString("screenshot_uri"), baseHost)
+                    val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
+                    val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
                     val year = obj.optString("year").trim()
                     val desc = obj.optString("description").trim()
                         .ifBlank { "TV Series from Stalker Portal ($group). Open to load all seasons & episodes." }
@@ -769,12 +844,52 @@ class StalkerPortalClient {
         return adultKeywords.any { lower.contains(it) }
     }
 
-    private fun resolveLogoUrl(rawLogo: String, baseHost: String): String {
+    private fun firstNonBlankField(obj: JSONObject, vararg keys: String): String {
+        for (key in keys) {
+            val v = obj.optString(key).trim()
+            if (v.isNotBlank() &&
+                !v.equals("null", ignoreCase = true) &&
+                !v.equals("false", ignoreCase = true) &&
+                v != "0"
+            ) {
+                return v
+            }
+        }
+        return ""
+    }
+
+    private fun resolveLogoUrl(
+        rawLogo: String,
+        baseHost: String,
+        endpointUrl: String = "",
+        isChannelLogo: Boolean = false
+    ): String {
         val trimmed = rawLogo.trim()
-        if (trimmed.isBlank()) return ""
+        if (trimmed.isBlank() ||
+            trimmed.equals("null", ignoreCase = true) ||
+            trimmed.equals("false", ignoreCase = true) ||
+            trimmed == "0"
+        ) {
+            return ""
+        }
         if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
+        if (trimmed.startsWith("//")) return "http:$trimmed"
         if (trimmed.startsWith("/")) return "$baseHost$trimmed"
-        return "$baseHost/$trimmed"
+
+        // Derive portal base directory (e.g. http://host/stalker_portal) for relative Stalker assets
+        val portalBase = if (endpointUrl.isNotBlank()) {
+            endpointUrl.substringBefore("/server/load.php")
+                .substringBefore("/portal.php")
+                .trimEnd('/')
+        } else {
+            baseHost
+        }
+
+        // Stalker Live TV logos are often bare filenames like "123.png" stored under /misc/logos/320/
+        if (isChannelLogo && !trimmed.contains('/')) {
+            return "$portalBase/misc/logos/320/$trimmed"
+        }
+        return "$portalBase/$trimmed"
     }
 
     private fun extractOrigin(url: String): String {
