@@ -26,6 +26,7 @@
     </queries>
 
     <application
+        android:name=".StreamFlixApplication"
         android:allowBackup="true"
         android:banner="@drawable/img_live_broadcast_1796656207098"
         android:dataExtractionRules="@xml/data_extraction_rules"

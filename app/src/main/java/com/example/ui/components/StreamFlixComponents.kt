@@ -27,14 +27,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Backspace
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -70,7 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.ContentType
@@ -145,26 +142,25 @@ fun ArtworkImage(
     isChannelLogoStyle: Boolean = false
 ) {
     val context = LocalContext.current
+    val fallbackPainter = painterResource(id = fallbackRes)
     if (url.isBlank()) {
         Image(
-            painter = painterResource(id = fallbackRes),
+            painter = fallbackPainter,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier
         )
     } else if (isChannelLogoStyle) {
-        // Live TV channel logos (M3U tvg-logo / Stalker logo) look crisp centered over a dimmed broadcast backdrop;
-        // falls back cleanly to the dummy broadcast image if the logo URL fails to load.
         val imageRequest = remember(url) {
             ImageRequest.Builder(context)
                 .data(url)
-                .crossfade(true)
+                .crossfade(140)
                 .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
                 .build()
         }
         Box(modifier = modifier) {
             Image(
-                painter = painterResource(id = fallbackRes),
+                painter = fallbackPainter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -174,57 +170,32 @@ fun ArtworkImage(
                     .fillMaxSize()
                     .background(ObsidianBlack.copy(alpha = 0.58f))
             )
-            SubcomposeAsyncImage(
+            AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxSize()
-                    .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 46.dp),
-                loading = {
-                    Box(modifier = Modifier.fillMaxSize())
-                },
-                error = {
-                    // Revert cleanly to full brightness dummy broadcast image on broken logo URL
-                    Image(
-                        painter = painterResource(id = fallbackRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                    .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 46.dp)
             )
         }
     } else {
         val imageRequest = remember(url) {
             ImageRequest.Builder(context)
                 .data(url)
-                .crossfade(true)
+                .crossfade(140)
                 .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
                 .build()
         }
-        SubcomposeAsyncImage(
+        AsyncImage(
             model = imageRequest,
             contentDescription = contentDescription,
+            placeholder = fallbackPainter,
+            error = fallbackPainter,
+            fallback = fallbackPainter,
             contentScale = contentScale,
-            modifier = modifier,
-            loading = {
-                Image(
-                    painter = painterResource(id = fallbackRes),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            },
-            error = {
-                Image(
-                    painter = painterResource(id = fallbackRes),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            modifier = modifier
         )
     }
 }
@@ -447,7 +418,7 @@ fun NetflixHeroBillboard(
                 )
 
                 HeroIconActionButton(
-                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    icon = StreamFlixIcons.OpenInNew,
                     contentDescription = "Open in external player",
                     onClick = onLaunchExternal,
                     modifier = Modifier.testTag("hero_external_button")
@@ -842,7 +813,7 @@ fun ExternalPlayerChooserDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Tv,
+                        imageVector = StreamFlixIcons.Tv,
                         contentDescription = null,
                         tint = NetflixCrimson
                     )
@@ -917,7 +888,7 @@ fun ExternalPlayerChooserDialog(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = null,
                                 tint = if (player.isInstalled) PureWhite else MutedText,
                                 modifier = Modifier.size(18.dp)
@@ -1114,7 +1085,7 @@ fun ParentalPinDialog(
                                 ) {
                                     if (key == "DEL") {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                            imageVector = StreamFlixIcons.Backspace,
                                             contentDescription = "Delete digit",
                                             tint = SilverText,
                                             modifier = Modifier.size(20.dp)

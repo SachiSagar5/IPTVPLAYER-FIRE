@@ -112,6 +112,26 @@ interface StreamFlixDao {
     @Query("SELECT * FROM media_items WHERE playlistId = :playlistId AND seriesName = :seriesName AND contentType = 'SERIES'")
     suspend fun getSeriesEpisodes(playlistId: Long, seriesName: String): List<MediaItemEntity>
 
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE playlistId = :playlistId
+        ORDER BY
+            CASE contentType
+                WHEN 'LIVE_TV' THEN 0
+                WHEN 'MOVIE' THEN 1
+                ELSE 2
+            END ASC,
+            groupTitle ASC,
+            channelNumber ASC,
+            seriesName ASC,
+            seasonNumber ASC,
+            episodeNumber ASC,
+            title ASC
+        """
+    )
+    suspend fun getMediaItemsByPlaylist(playlistId: Long): List<MediaItemEntity>
+
     @Query("SELECT streamUrl FROM media_items WHERE playlistId = :playlistId AND isInWatchlist = 1")
     suspend fun getWatchlistedUrlsForPlaylist(playlistId: Long): List<String>
 

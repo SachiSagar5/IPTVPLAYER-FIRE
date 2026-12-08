@@ -35,20 +35,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,19 +78,29 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
+import com.example.data.network.AppHttpClient
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.components.NetflixSmoothMotion
+import com.example.ui.components.StreamFlixIcons
+import com.example.ui.components.PlayerAudioSubtitlesOverlay
+import com.example.ui.components.PlayerTrackOption
+import com.example.ui.components.extractAudioTracks
+import com.example.ui.components.extractSubtitleTracks
 import com.example.ui.components.isConfirmKey
 import com.example.ui.components.netflixTvFocusable
+import com.example.ui.components.selectAudioTrack
+import com.example.ui.components.selectSubtitleTrack
 import com.example.ui.theme.BebasDisplayFamily
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
@@ -167,6 +167,11 @@ fun VideoPlayerScreen(
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var speedIndex by remember { mutableIntStateOf(1) }
 
+    // Multi-Audio & Subtitle Tracks state
+    var audioTracks by remember(item.id, item.streamUrl) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var subtitleTracks by remember(item.id, item.streamUrl) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var showAudioSheet by remember { mutableStateOf(false) }
+
     val showToast: (String) -> Unit = { msg ->
         remoteToastText = msg
         remoteToastTick++
@@ -186,11 +191,9 @@ fun VideoPlayerScreen(
             else -> "VLC/3.0.18 LibVLC/3.0.18"
         }
 
-        val okHttpClient = OkHttpClient.Builder()
+        val okHttpClient = AppHttpClient.shared.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
             .addNetworkInterceptor { chain ->
                 val original = chain.request()
                 val reqHost = original.url.host
@@ -228,7 +231,18 @@ fun VideoPlayerScreen(
             }
         }
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
@@ -249,7 +263,14 @@ fun VideoPlayerScreen(
         onClose()
     }
 
-    BackHandler(onBack = exitAndSave)
+    BackHandler {
+        if (showAudioSheet) {
+            showAudioSheet = false
+            hudInteractionTick++
+        } else {
+            exitAndSave()
+        }
+    }
 
     LaunchedEffect(item.id) {
         if (item.contentType == ContentType.LIVE_TV) {
@@ -323,7 +344,14 @@ fun VideoPlayerScreen(
                     errorMessage = null
                     consecutiveLiveErrorSkips = 0
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    audioTracks = extractAudioTracks(exoPlayer.currentTracks)
+                    subtitleTracks = extractSubtitleTracks(exoPlayer.currentTracks)
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                audioTracks = extractAudioTracks(tracks)
+                subtitleTracks = extractSubtitleTracks(tracks)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -399,9 +427,9 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 4.5s
-    LaunchedEffect(showHud, hudInteractionTick, isPlaying) {
-        if (showHud && isPlaying && errorMessage == null) {
+    // Auto-hide HUD after 4.5s (paused while Audio & Subtitles sheet is open)
+    LaunchedEffect(showHud, hudInteractionTick, isPlaying, showAudioSheet) {
+        if (showHud && isPlaying && errorMessage == null && !showAudioSheet) {
             delay(4500L)
             showHud = false
         }
@@ -437,7 +465,23 @@ fun VideoPlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     val code = keyEvent.nativeKeyEvent.keyCode
-                    when {
+                    // Let the Audio & Subtitles modal handle D-pad navigation cleanly when open
+                    if (showAudioSheet) {
+                        if (code == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK || code == KeyEvent.KEYCODE_CAPTIONS) {
+                            showAudioSheet = false
+                            true
+                        } else {
+                            false
+                        }
+                    } else when {
+                        // Hardware TV Remote Audio Track / Captions button
+                        code == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK || code == KeyEvent.KEYCODE_CAPTIONS -> {
+                            showHud = true
+                            showAudioSheet = true
+                            hudInteractionTick++
+                            true
+                        }
+
                         // Direct TV Numeric Channel Dial (0-9)
                         isLive && code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
                             val digit = (code - KeyEvent.KEYCODE_0).toString()
@@ -668,7 +712,7 @@ fun VideoPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Replay10,
+                        imageVector = StreamFlixIcons.Replay10,
                         contentDescription = null,
                         tint = PureWhite,
                         modifier = Modifier.size(36.dp)
@@ -701,7 +745,7 @@ fun VideoPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Forward10,
+                        imageVector = StreamFlixIcons.Forward10,
                         contentDescription = null,
                         tint = PureWhite,
                         modifier = Modifier.size(36.dp)
@@ -902,7 +946,7 @@ fun VideoPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.ErrorOutline,
+                        imageVector = StreamFlixIcons.ErrorOutline,
                         contentDescription = null,
                         tint = NetflixCrimson,
                         modifier = Modifier.size(40.dp)
@@ -947,7 +991,7 @@ fun VideoPlayerScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite)
                             ) {
-                                Icon(imageVector = Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(imageVector = StreamFlixIcons.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Next Channel")
                             }
@@ -960,7 +1004,7 @@ fun VideoPlayerScreen(
                             border = BorderStroke(1.dp, SubtleBorder)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = null,
                                 tint = PureWhite,
                                 modifier = Modifier.size(18.dp)
@@ -1060,6 +1104,46 @@ fun VideoPlayerScreen(
                         )
                     }
 
+                    // Multi-Audio & Subtitles Track Picker Button
+                    Box(
+                        modifier = Modifier
+                            .netflixTvFocusable(
+                                shape = RoundedCornerShape(6.dp),
+                                focusedScale = 1.08f,
+                                unfocusedBorderColor = if (audioTracks.size > 1) NetflixCrimson else SubtleBorder,
+                                onClick = {
+                                    showAudioSheet = true
+                                    hudInteractionTick++
+                                }
+                            )
+                            .background(
+                                if (audioTracks.size > 1) {
+                                    NetflixCrimson.copy(alpha = 0.25f)
+                                } else {
+                                    ObsidianBlack.copy(alpha = 0.65f)
+                                }
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("player_audio_tracks_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = StreamFlixIcons.Audiotrack,
+                                contentDescription = "Audio and subtitles",
+                                tint = PureWhite,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (audioTracks.size > 1) "Audio (${audioTracks.size})" else "Audio",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PureWhite
+                            )
+                        }
+                    }
+
                     // Aspect Ratio Toggle
                     Box(
                         modifier = Modifier
@@ -1080,7 +1164,7 @@ fun VideoPlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AspectRatio,
+                                imageVector = StreamFlixIcons.AspectRatio,
                                 contentDescription = "Aspect ratio",
                                 tint = PureWhite,
                                 modifier = Modifier.size(16.dp)
@@ -1115,7 +1199,7 @@ fun VideoPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Speed,
+                                    imageVector = StreamFlixIcons.Speed,
                                     contentDescription = "Playback speed",
                                     tint = PureWhite,
                                     modifier = Modifier.size(16.dp)
@@ -1150,7 +1234,7 @@ fun VideoPlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = "Switch to external player",
                                 tint = PureWhite,
                                 modifier = Modifier.size(16.dp)
@@ -1212,7 +1296,7 @@ fun VideoPlayerScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    imageVector = Icons.Filled.FastRewind,
+                                    imageVector = StreamFlixIcons.FastRewind,
                                     contentDescription = "Rewind 30 seconds",
                                     tint = PureWhite,
                                     modifier = Modifier.size(20.dp)
@@ -1242,7 +1326,7 @@ fun VideoPlayerScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Replay10,
+                                imageVector = StreamFlixIcons.Replay10,
                                 contentDescription = "Rewind 10 seconds",
                                 tint = PureWhite,
                                 modifier = Modifier.size(32.dp)
@@ -1268,7 +1352,7 @@ fun VideoPlayerScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            imageVector = if (isPlaying) StreamFlixIcons.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = ObsidianBlack,
                             modifier = Modifier.size(40.dp)
@@ -1316,7 +1400,7 @@ fun VideoPlayerScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Forward10,
+                                imageVector = StreamFlixIcons.Forward10,
                                 contentDescription = "Forward 10 seconds",
                                 tint = PureWhite,
                                 modifier = Modifier.size(32.dp)
@@ -1341,7 +1425,7 @@ fun VideoPlayerScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    imageVector = Icons.Filled.FastForward,
+                                    imageVector = StreamFlixIcons.FastForward,
                                     contentDescription = "Forward 30 seconds",
                                     tint = PureWhite,
                                     modifier = Modifier.size(20.dp)
@@ -1413,7 +1497,7 @@ fun VideoPlayerScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.SkipNext,
+                                            imageVector = StreamFlixIcons.SkipNext,
                                             contentDescription = "Next Episode",
                                             tint = ObsidianBlack,
                                             modifier = Modifier.size(18.dp)
@@ -1533,6 +1617,37 @@ fun VideoPlayerScreen(
                     }
                 }
             }
+        }
+
+        // Netflix-Style Multi-Audio & Subtitles Picker Overlay
+        AnimatedVisibility(
+            visible = showAudioSheet,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            PlayerAudioSubtitlesOverlay(
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+                onSelectAudio = { selected ->
+                    selectAudioTrack(exoPlayer, selected)
+                    audioTracks = audioTracks.map { it.copy(isSelected = it.id == selected.id) }
+                    showAudioSheet = false
+                    showToast("Audio: ${selected.label}")
+                    hudInteractionTick++
+                },
+                onSelectSubtitle = { selected ->
+                    selectSubtitleTrack(exoPlayer, selected)
+                    subtitleTracks = subtitleTracks.map { it.copy(isSelected = selected != null && it.id == selected.id) }
+                    showAudioSheet = false
+                    showToast(if (selected == null) "Subtitles: Off" else "Subtitles: ${selected.label}")
+                    hudInteractionTick++
+                },
+                onDismiss = {
+                    showAudioSheet = false
+                    hudInteractionTick++
+                }
+            )
         }
     }
 }

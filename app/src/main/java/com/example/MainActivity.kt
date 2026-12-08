@@ -35,22 +35,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +78,8 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.ExternalPlayerChooserDialog
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.ParentalPinDialog
+import com.example.ui.components.QrPhoneSyncDialog
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.StreamFlixWordmark
 import com.example.ui.components.isConfirmKey
 import com.example.ui.screens.BrowseScreen
@@ -138,20 +130,20 @@ private data class NavItemSpec(
 private val tvRailDestinations = listOf(
     NavItemSpec(AppDestination.SEARCH, "Search", Icons.Filled.Search, Icons.Outlined.Search),
     NavItemSpec(AppDestination.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    NavItemSpec(AppDestination.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
-    NavItemSpec(AppDestination.MOVIES, "Movies", Icons.Filled.Movie, Icons.Outlined.Movie),
-    NavItemSpec(AppDestination.SERIES, "Series", Icons.Filled.Tv, Icons.Outlined.Tv),
-    NavItemSpec(AppDestination.MY_LIST, "My List", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-    NavItemSpec(AppDestination.PLAYLISTS, "M3U & Stalker", Icons.Filled.Dns, Icons.Filled.Dns),
+    NavItemSpec(AppDestination.LIVE_TV, "Live TV", StreamFlixIcons.LiveTv, StreamFlixIcons.LiveTv),
+    NavItemSpec(AppDestination.MOVIES, "Movies", StreamFlixIcons.Movie, StreamFlixIcons.Movie),
+    NavItemSpec(AppDestination.SERIES, "Series", StreamFlixIcons.Tv, StreamFlixIcons.Tv),
+    NavItemSpec(AppDestination.MY_LIST, "My List", StreamFlixIcons.Bookmark, StreamFlixIcons.BookmarkBorder),
+    NavItemSpec(AppDestination.PLAYLISTS, "M3U & Stalker", StreamFlixIcons.Dns, StreamFlixIcons.Dns),
     NavItemSpec(AppDestination.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
 private val mobileBottomDestinations = listOf(
     NavItemSpec(AppDestination.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    NavItemSpec(AppDestination.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
-    NavItemSpec(AppDestination.MOVIES, "Movies", Icons.Filled.Movie, Icons.Outlined.Movie),
-    NavItemSpec(AppDestination.SERIES, "Series", Icons.Filled.Tv, Icons.Outlined.Tv),
-    NavItemSpec(AppDestination.MY_LIST, "My List", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder)
+    NavItemSpec(AppDestination.LIVE_TV, "Live TV", StreamFlixIcons.LiveTv, StreamFlixIcons.LiveTv),
+    NavItemSpec(AppDestination.MOVIES, "Movies", StreamFlixIcons.Movie, StreamFlixIcons.Movie),
+    NavItemSpec(AppDestination.SERIES, "Series", StreamFlixIcons.Tv, StreamFlixIcons.Tv),
+    NavItemSpec(AppDestination.MY_LIST, "My List", StreamFlixIcons.Bookmark, StreamFlixIcons.BookmarkBorder)
 )
 
 @Composable
@@ -374,6 +366,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onRefreshPlaylist = viewModel::refreshPlaylist,
                                     onTogglePlaylistActive = viewModel::setPlaylistActive,
                                     onDeletePlaylist = viewModel::deletePlaylist,
+                                    onOpenQrPhoneSync = viewModel::startQrPhoneSync,
+                                    onConsumeSyncedPhoneDraft = viewModel::consumeSyncedPhoneCredentialsDraft,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -389,6 +383,9 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onToggleGroupLock = viewModel::requestToggleGroupLock,
                                     onSelectPlayerMode = viewModel::setPlayerMode,
                                     onSelectExternalPackage = viewModel::setPreferredExternalPackage,
+                                    onExportMacPortalToM3u = viewModel::exportMacPortalToM3u,
+                                    onOpenQrPhoneSync = viewModel::startQrPhoneSync,
+                                    onOpenPlaylistsScreen = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -534,6 +531,15 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 errorMessage = prompt.errorMessage,
                 onPinComplete = viewModel::submitPin,
                 onDismiss = viewModel::dismissPinPrompt
+            )
+        }
+
+        // QR Code Phone Companion Sync Dialog for entering MAC credentials from a phone
+        if (uiState.qrSyncSession.isVisible) {
+            QrPhoneSyncDialog(
+                sessionState = uiState.qrSyncSession,
+                onRestartSession = viewModel::startQrPhoneSync,
+                onDismiss = viewModel::stopQrPhoneSync
             )
         }
     }
@@ -768,7 +774,7 @@ private fun NetflixTopBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.AddLink,
+                        imageVector = StreamFlixIcons.AddLink,
                         contentDescription = "M3U and Stalker Portals",
                         tint = PureWhite,
                         modifier = Modifier.size(16.dp)

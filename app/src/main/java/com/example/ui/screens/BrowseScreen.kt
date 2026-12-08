@@ -17,11 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -42,6 +38,7 @@ import com.example.data.model.SeriesGroup
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetflixHeroBillboard
 import com.example.ui.components.NetflixSwimlaneHeader
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.Top10LiveRow
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.KidsBlue
@@ -166,8 +163,8 @@ fun BrowseScreen(
                     ) {
                         Icon(
                             imageVector = when {
-                                uiState.isParentalSessionUnlocked -> Icons.Filled.LockOpen
-                                uiState.settings.kidsModeEnabled -> Icons.Filled.ChildCare
+                                uiState.isParentalSessionUnlocked -> StreamFlixIcons.LockOpen
+                                uiState.settings.kidsModeEnabled -> StreamFlixIcons.ChildCare
                                 else -> Icons.Filled.Lock
                             },
                             contentDescription = null,
@@ -463,7 +460,7 @@ private fun EmptyCatalogView(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Icon(
-                imageVector = Icons.Filled.LiveTv,
+                imageVector = StreamFlixIcons.LiveTv,
                 contentDescription = null,
                 tint = NetflixCrimson,
                 modifier = Modifier.size(64.dp)
@@ -485,7 +482,7 @@ private fun EmptyCatalogView(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.testTag("empty_add_m3u_button")
             ) {
-                Icon(imageVector = Icons.Filled.AddLink, contentDescription = null)
+                Icon(imageVector = StreamFlixIcons.AddLink, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
                 Text("Add M3U or Stalker Portal", style = MaterialTheme.typography.labelLarge)
             }

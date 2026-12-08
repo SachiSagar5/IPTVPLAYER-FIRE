@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,19 +17,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayCircleOutline
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PlayerMode
+import com.example.data.model.PlaylistSourceType
+import com.example.data.parser.M3uExporter
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -71,10 +80,49 @@ fun SettingsScreen(
     onToggleGroupLock: (String) -> Unit,
     onSelectPlayerMode: (PlayerMode) -> Unit,
     onSelectExternalPackage: (String) -> Unit,
+    onExportMacPortalToM3u: (
+        playlistId: Long,
+        targetUri: Uri?,
+        includeLive: Boolean,
+        includeMovies: Boolean,
+        includeSeries: Boolean
+    ) -> Unit,
+    onOpenQrPhoneSync: () -> Unit,
+    onOpenPlaylistsScreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
     var profileDraft by remember(settings.profileName) { mutableStateOf(settings.profileName) }
+
+    val macPortals = remember(uiState.playlists) {
+        uiState.playlists.filter { it.sourceType == PlaylistSourceType.STALKER_PORTAL }
+    }
+    var selectedMacPortalId by remember(macPortals) {
+        mutableStateOf(macPortals.firstOrNull()?.id)
+    }
+    LaunchedEffect(macPortals) {
+        if (selectedMacPortalId == null || macPortals.none { it.id == selectedMacPortalId }) {
+            selectedMacPortalId = macPortals.firstOrNull()?.id
+        }
+    }
+    var exportIncludeLive by remember { mutableStateOf(true) }
+    var exportIncludeMovies by remember { mutableStateOf(true) }
+    var exportIncludeSeries by remember { mutableStateOf(true) }
+
+    val createM3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        val portalId = selectedMacPortalId
+        if (uri != null && portalId != null) {
+            onExportMacPortalToM3u(
+                portalId,
+                uri,
+                exportIncludeLive,
+                exportIncludeMovies,
+                exportIncludeSeries
+            )
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -133,9 +181,305 @@ fun SettingsScreen(
             }
         }
 
+        // MAC Portal Tools: Export to M3U & Phone QR Credential Sync
+        item {
+            SettingsCard(title = "MAC Portal Export & Phone Sync", icon = StreamFlixIcons.Dns) {
+                Text(
+                    text = "Export MAC Portal to .m3u File",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                Text(
+                    text = "Export all Live TV channels, Movies, and Series from a connected Stalker / MAC portal into a standard #EXTM3U text file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (macPortals.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ObsidianBlack,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "No MAC / Stalker Portal connected yet.",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite
+                            )
+                            Text(
+                                text = "Connect a MAC portal first (or scan the QR code with your phone to send credentials directly to this device), then export all channels, movies, and series to M3U.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = onOpenQrPhoneSync,
+                                    colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_qr_sync_empty_button")
+                                ) {
+                                    Icon(
+                                        imageVector = StreamFlixIcons.QrCode,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Scan QR on Phone", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenPlaylistsScreen,
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_go_add_mac_button")
+                                ) {
+                                    Text("Add MAC Portal", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val selectedPortal = macPortals.firstOrNull { it.id == selectedMacPortalId } ?: macPortals.first()
+
+                    macPortals.forEach { portal ->
+                        val selected = portal.id == selectedPortal.id
+                        Surface(
+                            onClick = { selectedMacPortalId = portal.id },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) HighCardSurface else ObsidianBlack,
+                            border = BorderStroke(1.dp, if (selected) NetflixCrimson else SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .testTag("export_mac_portal_${portal.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = { selectedMacPortalId = portal.id },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = NetflixCrimson,
+                                        unselectedColor = SilverText
+                                    )
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = portal.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = PureWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "MAC ${portal.macAddress} · ${portal.itemCount} synced items",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SilverText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "Include in Exported M3U File",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SilverText
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            ExportCategoryChip(
+                                label = "Live TV Channels",
+                                selected = exportIncludeLive,
+                                onClick = { exportIncludeLive = !exportIncludeLive },
+                                testTagName = "export_toggle_live"
+                            )
+                        }
+                        item {
+                            ExportCategoryChip(
+                                label = "Movies",
+                                selected = exportIncludeMovies,
+                                onClick = { exportIncludeMovies = !exportIncludeMovies },
+                                testTagName = "export_toggle_movies"
+                            )
+                        }
+                        item {
+                            ExportCategoryChip(
+                                label = "Series",
+                                selected = exportIncludeSeries,
+                                onClick = { exportIncludeSeries = !exportIncludeSeries },
+                                testTagName = "export_toggle_series"
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val anyCategorySelected = exportIncludeLive || exportIncludeMovies || exportIncludeSeries
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val fileName = M3uExporter.buildSuggestedFileName(selectedPortal)
+                                try {
+                                    createM3uLauncher.launch(fileName)
+                                } catch (_: ActivityNotFoundException) {
+                                    onExportMacPortalToM3u(
+                                        selectedPortal.id,
+                                        null,
+                                        exportIncludeLive,
+                                        exportIncludeMovies,
+                                        exportIncludeSeries
+                                    )
+                                }
+                            },
+                            enabled = !uiState.isExportingM3u && anyCategorySelected,
+                            colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_mac_to_m3u_button")
+                        ) {
+                            if (uiState.isExportingM3u) {
+                                CircularProgressIndicator(
+                                    color = PureWhite,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Exporting M3U…", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Icon(
+                                    imageVector = StreamFlixIcons.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save as .m3u File", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onExportMacPortalToM3u(
+                                    selectedPortal.id,
+                                    null,
+                                    exportIncludeLive,
+                                    exportIncludeMovies,
+                                    exportIncludeSeries
+                                )
+                            },
+                            enabled = !uiState.isExportingM3u && anyCategorySelected,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("export_mac_quick_save_button")
+                        ) {
+                            Text("Quick Save", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    uiState.lastExportSummary?.let { summary ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MatchGreen.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, MatchGreen),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                        ) {
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PureWhite,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = SubtleBorder)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Phone QR Credential Sync Shortcut
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = StreamFlixIcons.QrCode,
+                        contentDescription = null,
+                        tint = NetflixCrimson,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Enter MAC Credentials from Phone",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Scan a QR code with your phone camera to enter Stalker Portal URL, MAC, Serial & Device IDs and sync straight to this app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                OutlinedButton(
+                    onClick = onOpenQrPhoneSync,
+                    border = BorderStroke(1.dp, NetflixCrimson),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_open_qr_sync_button")
+                ) {
+                    Icon(
+                        imageVector = StreamFlixIcons.Smartphone,
+                        contentDescription = null,
+                        tint = PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Show QR Code to Sync from Phone", color = PureWhite, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
         // Parental Controls Card
         item {
-            SettingsCard(title = "Parental Controls", icon = Icons.Filled.Shield) {
+            SettingsCard(title = "Parental Controls", icon = StreamFlixIcons.Shield) {
                 // Master Switch
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -181,7 +525,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.ChildCare,
+                            imageVector = StreamFlixIcons.ChildCare,
                             contentDescription = null,
                             tint = KidsBlue
                         )
@@ -227,7 +571,7 @@ fun SettingsScreen(
                             .testTag("set_pin_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Key,
+                            imageVector = StreamFlixIcons.Key,
                             contentDescription = null,
                             tint = PureWhite,
                             modifier = Modifier.size(18.dp)
@@ -250,7 +594,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (uiState.isParentalSessionUnlocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                imageVector = if (uiState.isParentalSessionUnlocked) Icons.Filled.Lock else StreamFlixIcons.LockOpen,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -299,7 +643,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                imageVector = if (isLocked) Icons.Filled.Lock else StreamFlixIcons.LockOpen,
                                 contentDescription = null,
                                 tint = if (isLocked) NetflixCrimson else MutedText,
                                 modifier = Modifier.size(18.dp)
@@ -317,7 +661,7 @@ fun SettingsScreen(
 
         // External Player Integration Section
         item {
-            SettingsCard(title = "Playback & External Player Integration", icon = Icons.Filled.PlayCircleOutline) {
+            SettingsCard(title = "Playback & External Player Integration", icon = StreamFlixIcons.PlayCircleOutline) {
                 Text(
                     text = "Default Playback Behavior",
                     style = MaterialTheme.typography.labelLarge,
@@ -392,7 +736,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = null,
                                 tint = if (selected) NetflixCrimson else SilverText,
                                 modifier = Modifier.size(18.dp)
@@ -459,4 +803,42 @@ private fun SettingsCard(
             content()
         }
     }
+}
+
+@Composable
+private fun ExportCategoryChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTagName: String
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            null
+        },
+        label = { Text(label) },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = NetflixCrimson,
+            selectedLabelColor = PureWhite,
+            selectedLeadingIconColor = PureWhite,
+            containerColor = ElevatedCardSurface,
+            labelColor = SilverText
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = SubtleBorder
+        ),
+        modifier = Modifier.testTag(testTagName)
+    )
 }

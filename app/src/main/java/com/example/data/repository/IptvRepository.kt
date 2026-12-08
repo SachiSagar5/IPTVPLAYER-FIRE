@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDao
 import com.example.data.model.AppSettings
@@ -12,6 +13,9 @@ import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
 import com.example.data.model.SeriesGroup
 import com.example.data.model.UserProfile
+import com.example.data.network.AppHttpClient
+import com.example.data.parser.M3uExportResult
+import com.example.data.parser.M3uExporter
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
 import com.example.data.stalker.StalkerCredentials
@@ -19,21 +23,28 @@ import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+data class M3uFileExportSummary(
+    val playlistName: String,
+    val totalCount: Int,
+    val liveCount: Int,
+    val movieCount: Int,
+    val seriesCount: Int,
+    val savedLocation: String,
+    val m3uText: String
+)
 
 class IptvRepository(
     private val context: Context,
     private val dao: StreamFlixDao,
     val settingsStore: SettingsDataStore
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+    private val httpClient = AppHttpClient.shared.newBuilder()
         .readTimeout(40, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .build()
 
     private val stalkerClient = StalkerPortalClient()
@@ -309,6 +320,57 @@ class IptvRepository(
 
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
         dao.deletePlaylist(playlistId)
+    }
+
+    suspend fun exportPlaylistToM3u(
+        playlistId: Long,
+        targetUri: Uri?,
+        includeLive: Boolean = true,
+        includeMovies: Boolean = true,
+        includeSeries: Boolean = true
+    ): Result<M3uFileExportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val playlist = dao.getPlaylistById(playlistId)
+                ?: throw IllegalStateException("Selected MAC portal was not found.")
+            val items = dao.getMediaItemsByPlaylist(playlistId)
+            require(items.isNotEmpty()) {
+                "No synced channels, movies, or series found for \"${playlist.name}\". Refresh the portal first."
+            }
+
+            val exported: M3uExportResult = M3uExporter.exportPlaylistToM3u(
+                playlist = playlist,
+                items = items,
+                includeLive = includeLive,
+                includeMovies = includeMovies,
+                includeSeries = includeSeries
+            )
+            require(exported.totalCount > 0) {
+                "No items matched the selected export categories (Live TV / Movies / Series)."
+            }
+
+            val savedLocation = if (targetUri != null) {
+                context.contentResolver.openOutputStream(targetUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                    writer.write(exported.m3uText)
+                } ?: throw IOException("Could not open destination file for writing.")
+                exported.suggestedFileName
+            } else {
+                val docsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
+                if (!docsDir.exists()) docsDir.mkdirs()
+                val outFile = File(docsDir, exported.suggestedFileName)
+                outFile.writeText(exported.m3uText, Charsets.UTF_8)
+                outFile.absolutePath
+            }
+
+            M3uFileExportSummary(
+                playlistName = playlist.name,
+                totalCount = exported.totalCount,
+                liveCount = exported.liveCount,
+                movieCount = exported.movieCount,
+                seriesCount = exported.seriesCount,
+                savedLocation = savedLocation,
+                m3uText = exported.m3uText
+            )
+        }
     }
 
     suspend fun toggleWatchlist(item: MediaItemEntity) = withContext(Dispatchers.IO) {

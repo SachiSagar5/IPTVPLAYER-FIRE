@@ -14,12 +14,17 @@ import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.SeriesGroup
 import com.example.data.model.UserProfile
+import com.example.data.network.PhoneCredentialSyncServer
+import com.example.data.network.PhoneSyncedMacCredentials
+import com.example.data.network.QrSyncSessionState
 import com.example.data.repository.IptvRepository
 import com.example.player.ExternalPlayerLauncher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -82,9 +87,13 @@ data class StreamFlixUiState(
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
+    val isExportingM3u: Boolean = false,
+    val lastExportSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
     val hasCompletedInitialProfilePick: Boolean = false,
+    val qrSyncSession: QrSyncSessionState = QrSyncSessionState(),
+    val syncedPhoneCredentialsDraft: PhoneSyncedMacCredentials? = null,
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 ) {
@@ -109,9 +118,12 @@ private data class LocalInteractionState(
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
+    val isExportingM3u: Boolean = false,
+    val lastExportSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
     val hasCompletedInitialProfilePick: Boolean = false,
+    val syncedPhoneCredentialsDraft: PhoneSyncedMacCredentials? = null,
     val statusMessage: String? = null
 )
 
@@ -120,52 +132,69 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     private val database = StreamFlixDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
     private val repository = IptvRepository(application, database.streamFlixDao(), settingsStore)
+    private val phoneSyncServer = PhoneCredentialSyncServer()
 
     private val localState = MutableStateFlow(LocalInteractionState())
     private val externalPlayers = MutableStateFlow(ExternalPlayerLauncher.getAvailablePlayers(application))
 
-    private val baseDataFlow = combine(
+    private val catalogFlow = combine(
         repository.playlists,
         repository.activeMediaItems,
         repository.watchlistItems,
         repository.continueWatching,
         repository.activeGroups
     ) { playlists, items, watchlist, continueWatching, groups ->
-        BaseRepoData(playlists, items, watchlist, continueWatching, groups)
-    }
+        val live = ArrayList<MediaItemEntity>()
+        val movies = ArrayList<MediaItemEntity>()
+        val seriesEpisodes = ArrayList<MediaItemEntity>()
+        val itemsById = HashMap<Long, MediaItemEntity>(items.size)
 
-    val uiState: StateFlow<StreamFlixUiState> = combine(
-        baseDataFlow,
-        repository.settings,
-        localState,
-        externalPlayers
-    ) { repoData, settings, local, players ->
-        val items = repoData.items
-        val live = items.filter { it.contentType == ContentType.LIVE_TV }
-        val movies = items.filter { it.contentType == ContentType.MOVIE }
-        val seriesEpisodes = items.filter { it.contentType == ContentType.SERIES }
+        for (item in items) {
+            itemsById[item.id] = item
+            when (item.contentType) {
+                ContentType.LIVE_TV -> live.add(item)
+                ContentType.MOVIE -> movies.add(item)
+                ContentType.SERIES -> seriesEpisodes.add(item)
+            }
+        }
         val seriesGroups = buildSeriesGroups(seriesEpisodes)
+        val seriesByName = seriesGroups.associateBy { it.seriesName }
 
-        val resolvedSpotlight = local.focusedSpotlightItemId?.let { id ->
-            items.firstOrNull { it.id == id }
-        }
-        val resolvedDetailItem = local.selectedDetailItemId?.let { id ->
-            items.firstOrNull { it.id == id }
-        }
-        val resolvedSeriesDetail = local.selectedSeriesName?.let { name ->
-            seriesGroups.firstOrNull { it.seriesName == name }
-        }
-
-        StreamFlixUiState(
-            currentDestination = local.currentDestination,
-            playlists = repoData.playlists,
+        CatalogSnapshot(
+            playlists = playlists,
             allItems = items,
             liveItems = live,
             movieItems = movies,
             seriesGroups = seriesGroups,
-            watchlistItems = repoData.watchlist,
-            continueWatching = repoData.continueWatching,
-            activeGroups = repoData.groups,
+            itemsById = itemsById,
+            seriesByName = seriesByName,
+            watchlist = watchlist,
+            continueWatching = continueWatching,
+            groups = groups
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<StreamFlixUiState> = combine(
+        catalogFlow,
+        repository.settings,
+        localState,
+        externalPlayers,
+        phoneSyncServer.state
+    ) { catalog, settings, local, players, qrSession ->
+        val resolvedSpotlight = local.focusedSpotlightItemId?.let { catalog.itemsById[it] }
+        val resolvedDetailItem = local.selectedDetailItemId?.let { catalog.itemsById[it] }
+        val resolvedSeriesDetail = local.selectedSeriesName?.let { catalog.seriesByName[it] }
+
+        StreamFlixUiState(
+            currentDestination = local.currentDestination,
+            playlists = catalog.playlists,
+            allItems = catalog.allItems,
+            liveItems = catalog.liveItems,
+            movieItems = catalog.movieItems,
+            seriesGroups = catalog.seriesGroups,
+            watchlistItems = catalog.watchlist,
+            continueWatching = catalog.continueWatching,
+            activeGroups = catalog.groups,
             selectedCategoryFilter = local.selectedCategoryFilter,
             searchQuery = local.searchQuery,
             searchTypeFilter = local.searchTypeFilter,
@@ -179,9 +208,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             externalChooserItem = local.externalChooserItem,
             pinPrompt = local.pinPrompt,
             isImportingPlaylist = local.isImportingPlaylist,
+            isExportingM3u = local.isExportingM3u,
+            lastExportSummary = local.lastExportSummary,
             isResolvingStream = local.isResolvingStream,
             showProfilePicker = local.showProfilePicker,
             hasCompletedInitialProfilePick = local.hasCompletedInitialProfilePick,
+            qrSyncSession = qrSession,
+            syncedPhoneCredentialsDraft = local.syncedPhoneCredentialsDraft,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -221,6 +254,11 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     fun handleGlobalBack(): Boolean {
         val current = localState.value
         return when {
+            phoneSyncServer.state.value.isVisible -> {
+                stopQrPhoneSync()
+                true
+            }
+
             current.pinPrompt != null -> {
                 dismissPinPrompt()
                 true
@@ -802,6 +840,89 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // --- MAC Portal Export to M3U & Phone QR Credential Sync ---
+
+    fun exportMacPortalToM3u(
+        playlistId: Long,
+        targetUri: Uri?,
+        includeLive: Boolean = true,
+        includeMovies: Boolean = true,
+        includeSeries: Boolean = true
+    ) {
+        viewModelScope.launch {
+            localState.update { it.copy(isExportingM3u = true, statusMessage = null) }
+            val result = repository.exportPlaylistToM3u(
+                playlistId = playlistId,
+                targetUri = targetUri,
+                includeLive = includeLive,
+                includeMovies = includeMovies,
+                includeSeries = includeSeries
+            )
+            localState.update { state ->
+                result.fold(
+                    onSuccess = { summary ->
+                        val msg = "Exported ${summary.totalCount} entries " +
+                            "(Live: ${summary.liveCount}, Movies: ${summary.movieCount}, Series: ${summary.seriesCount}) " +
+                            "to ${summary.savedLocation}"
+                        state.copy(
+                            isExportingM3u = false,
+                            lastExportSummary = msg,
+                            statusMessage = msg
+                        )
+                    },
+                    onFailure = { err ->
+                        state.copy(
+                            isExportingM3u = false,
+                            statusMessage = err.localizedMessage ?: "Failed to export MAC portal to M3U."
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun startQrPhoneSync() {
+        phoneSyncServer.start { synced ->
+            viewModelScope.launch {
+                localState.update {
+                    it.copy(
+                        syncedPhoneCredentialsDraft = synced,
+                        statusMessage = if (synced.autoConnect) {
+                            "MAC credentials received from phone — connecting Stalker Portal…"
+                        } else {
+                            "MAC credentials received from phone and filled into Stalker form."
+                        }
+                    )
+                }
+                if (synced.autoConnect) {
+                    importStalkerPortal(
+                        name = synced.name,
+                        portalUrl = synced.portalUrl,
+                        macAddress = synced.macAddress,
+                        serialNumber = synced.serialNumber,
+                        deviceId1 = synced.deviceId1,
+                        deviceId2 = synced.deviceId2
+                    )
+                } else {
+                    navigateTo(AppDestination.PLAYLISTS)
+                }
+            }
+        }
+    }
+
+    fun stopQrPhoneSync() {
+        phoneSyncServer.stop()
+    }
+
+    fun consumeSyncedPhoneCredentialsDraft() {
+        localState.update { it.copy(syncedPhoneCredentialsDraft = null) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        phoneSyncServer.stop()
+    }
+
     // --- Settings & Parental Controls ---
 
     fun startSetPinFlow() {
@@ -1026,9 +1147,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             .sortedBy { it.seriesName }
     }
 
-    private data class BaseRepoData(
+    private data class CatalogSnapshot(
         val playlists: List<PlaylistEntity>,
-        val items: List<MediaItemEntity>,
+        val allItems: List<MediaItemEntity>,
+        val liveItems: List<MediaItemEntity>,
+        val movieItems: List<MediaItemEntity>,
+        val seriesGroups: List<SeriesGroup>,
+        val itemsById: Map<Long, MediaItemEntity>,
+        val seriesByName: Map<String, SeriesGroup>,
         val watchlist: List<MediaItemEntity>,
         val continueWatching: List<MediaItemEntity>,
         val groups: List<String>

@@ -2,7 +2,7 @@ package com.example.data.stalker
 
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
-import okhttp3.OkHttpClient
+import com.example.data.network.AppHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,11 +63,8 @@ data class StalkerResolvedStream(
  */
 class StalkerPortalClient {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+    private val client = AppHttpClient.shared.newBuilder()
         .readTimeout(35, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .build()
 
     private val sessionCache = ConcurrentHashMap<String, StalkerSession>()

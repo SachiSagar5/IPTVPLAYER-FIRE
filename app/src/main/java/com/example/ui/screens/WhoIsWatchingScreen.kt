@@ -32,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
@@ -75,6 +74,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.UserProfile
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.StreamFlixWordmark
 import com.example.ui.components.netflixTvFocusable
 import com.example.ui.theme.CharcoalSurface
@@ -672,7 +672,7 @@ private fun ProfileEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
+                            imageVector = StreamFlixIcons.DeleteOutline,
                             contentDescription = null,
                             tint = NetflixCrimson,
                             modifier = Modifier.size(18.dp)

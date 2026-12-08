@@ -84,15 +84,16 @@ adb connect <FIRE_TV_IP>:5555
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 4. Automated APK Builds via GitHub Actions
+### 4. Automated Versioned APK Releases via GitHub Actions
 
-This repository includes `.github/workflows/build-release-apk.yml`. To generate and attach a downloadable APK to a GitHub Release automatically:
-1. Push a version tag (for example `v1.0.0`):
+This repository includes `.github/workflows/build-release-apk.yml`, which stamps the Android `versionName` and monotonically increasing `versionCode` into every APK and publishes a **new versioned GitHub Release** automatically:
+1. **On every push to `main` / `master`:** Automatically creates a new versioned release (`v1.1.<run_number>`) with `StreamFlix-v1.1.<run_number>.apk` attached and auto-generated release notes.
+2. **On pushing a version tag** (for example `v1.2.0`):
    ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
-2. Or run the **Build & Release APK** workflow manually from the **Actions** tab on GitHub.
+3. **On publishing a GitHub Release** or running **Build & Release StreamFlix APK** manually from the **Actions** tab with a custom version input.
 
 ---
 

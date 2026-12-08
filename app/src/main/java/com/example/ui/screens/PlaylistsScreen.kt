@@ -21,15 +21,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
-import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.PlaylistSourceType
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.components.NetflixSmoothMotion
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.KidsBlue
@@ -94,6 +88,8 @@ fun PlaylistsScreen(
     onRefreshPlaylist: (Long) -> Unit,
     onTogglePlaylistActive: (Long, Boolean) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
+    onOpenQrPhoneSync: () -> Unit,
+    onConsumeSyncedPhoneDraft: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(SourceImportTab.M3U_URL) }
@@ -105,6 +101,18 @@ fun PlaylistsScreen(
     var stalkerDeviceId1 by remember { mutableStateOf("") }
     var stalkerDeviceId2 by remember { mutableStateOf("") }
     var rawM3uText by remember { mutableStateOf("") }
+
+    LaunchedEffect(uiState.syncedPhoneCredentialsDraft) {
+        val synced = uiState.syncedPhoneCredentialsDraft ?: return@LaunchedEffect
+        activeTab = SourceImportTab.STALKER_PORTAL
+        playlistName = synced.name
+        stalkerPortalUrl = synced.portalUrl
+        stalkerMacAddress = synced.macAddress
+        stalkerSerialNumber = synced.serialNumber
+        stalkerDeviceId1 = synced.deviceId1
+        stalkerDeviceId2 = synced.deviceId2
+        onConsumeSyncedPhoneDraft()
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -145,9 +153,9 @@ fun PlaylistsScreen(
                         leadingIcon = {
                             Icon(
                                 imageVector = when (tab) {
-                                    SourceImportTab.M3U_URL -> Icons.Filled.AddLink
-                                    SourceImportTab.STALKER_PORTAL -> Icons.Filled.Dns
-                                    SourceImportTab.RAW_M3U -> Icons.Filled.TextSnippet
+                                    SourceImportTab.M3U_URL -> StreamFlixIcons.AddLink
+                                    SourceImportTab.STALKER_PORTAL -> StreamFlixIcons.Dns
+                                    SourceImportTab.RAW_M3U -> StreamFlixIcons.TextSnippet
                                 },
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
@@ -196,7 +204,7 @@ fun PlaylistsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(imageVector = Icons.Filled.AddLink, contentDescription = null, tint = NetflixCrimson)
+                                    Icon(imageVector = StreamFlixIcons.AddLink, contentDescription = null, tint = NetflixCrimson)
                                     Text(
                                         text = "Add M3U / M3U8 Link",
                                         style = MaterialTheme.typography.titleMedium,
@@ -269,7 +277,7 @@ fun PlaylistsScreen(
                                             .testTag("import_m3u_file_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.FolderOpen,
+                                            imageVector = StreamFlixIcons.FolderOpen,
                                             contentDescription = "Open local M3U file",
                                             tint = PureWhite,
                                             modifier = Modifier.size(18.dp)
@@ -285,7 +293,7 @@ fun PlaylistsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(imageVector = Icons.Filled.Dns, contentDescription = null, tint = NetflixCrimson)
+                                    Icon(imageVector = StreamFlixIcons.Dns, contentDescription = null, tint = NetflixCrimson)
                                     Column {
                                         Text(
                                             text = "Connect Stalker / Ministra Portal",
@@ -296,6 +304,48 @@ fun PlaylistsScreen(
                                             text = "Full MAG250 handshake with optional Serial Number & Device IDs 1/2 (leave blank to auto-derive from MAC).",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SilverText
+                                        )
+                                    }
+                                }
+
+                                // Phone QR Scan Companion Action Banner
+                                Surface(
+                                    onClick = onOpenQrPhoneSync,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = NetflixCrimson.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, NetflixCrimson),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stalker_qr_phone_sync_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = StreamFlixIcons.QrCode,
+                                            contentDescription = null,
+                                            tint = NetflixCrimson,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Enter Credentials from Phone (Scan QR)",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = PureWhite
+                                            )
+                                            Text(
+                                                text = "Scan QR on your phone to paste URL, MAC, Serial & Device IDs and sync directly here.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SilverText
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = StreamFlixIcons.Smartphone,
+                                            contentDescription = null,
+                                            tint = PureWhite,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -350,7 +400,7 @@ fun PlaylistsScreen(
                                             .testTag("stalker_random_mac_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.Casino,
+                                            imageVector = StreamFlixIcons.Casino,
                                             contentDescription = "Generate random MAG MAC",
                                             tint = PureWhite,
                                             modifier = Modifier.size(18.dp)
@@ -409,7 +459,7 @@ fun PlaylistsScreen(
                                             modifier = Modifier.height(54.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.ContentCopy,
+                                                imageVector = StreamFlixIcons.ContentCopy,
                                                 contentDescription = "Copy Device ID 1 to Device ID 2",
                                                 tint = PureWhite,
                                                 modifier = Modifier.size(16.dp)
@@ -461,7 +511,7 @@ fun PlaylistsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(imageVector = Icons.Filled.TextSnippet, contentDescription = null, tint = NetflixCrimson)
+                                    Icon(imageVector = StreamFlixIcons.TextSnippet, contentDescription = null, tint = NetflixCrimson)
                                     Text(
                                         text = "Paste Raw #EXTM3U Playlist",
                                         style = MaterialTheme.typography.titleMedium,
@@ -552,7 +602,7 @@ fun PlaylistsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        imageVector = if (isStalker) Icons.Filled.Dns else Icons.Filled.PlaylistPlay,
+                        imageVector = if (isStalker) StreamFlixIcons.Dns else StreamFlixIcons.PlaylistPlay,
                         contentDescription = null,
                         tint = if (playlist.isActive) NetflixCrimson else MutedText,
                         modifier = Modifier.size(28.dp)
@@ -643,7 +693,7 @@ fun PlaylistsScreen(
 
                     IconButton(onClick = { onDeletePlaylist(playlist.id) }) {
                         Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
+                            imageVector = StreamFlixIcons.DeleteOutline,
                             contentDescription = "Delete source",
                             tint = SilverText
                         )

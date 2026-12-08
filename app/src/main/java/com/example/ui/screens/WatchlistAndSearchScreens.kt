@@ -21,10 +21,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -53,6 +50,7 @@ import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.MediaPosterCard
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
@@ -169,7 +167,7 @@ fun MyListScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.BookmarkBorder,
+                        imageVector = StreamFlixIcons.BookmarkBorder,
                         contentDescription = null,
                         tint = MutedText,
                         modifier = Modifier.size(56.dp)
@@ -216,7 +214,7 @@ fun MyListScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Filled.DeleteOutline,
+                                    imageVector = StreamFlixIcons.DeleteOutline,
                                     contentDescription = "Remove from My List",
                                     tint = PureWhite,
                                     modifier = Modifier.size(18.dp)
@@ -421,7 +419,7 @@ fun SearchScreen(
 
                         IconButton(onClick = { onExternalPlayClick(item) }) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = "Open in external player",
                                 tint = SilverText
                             )

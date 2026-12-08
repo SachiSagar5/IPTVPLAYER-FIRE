@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -22,6 +23,7 @@ enum class PlayerMode(val label: String, val subtitle: String) {
     EXTERNAL_PREFERRED("External Player", "Launch streams directly in your preferred external video app")
 }
 
+@Immutable
 @Entity(tableName = "playlists")
 data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -39,6 +41,7 @@ data class PlaylistEntity(
     val isActive: Boolean = true
 )
 
+@Immutable
 @Entity(
     tableName = "media_items",
     foreignKeys = [
@@ -125,6 +128,7 @@ fun formatTimeCompact(ms: Long): String {
     }
 }
 
+@Immutable
 data class SeriesGroup(
     val seriesName: String,
     val groupTitle: String,
@@ -153,6 +157,7 @@ data class SeriesGroup(
         get() = episodes.any { it.hasResumePosition }
 }
 
+@Immutable
 data class ExternalPlayerInfo(
     val id: String,
     val displayName: String,
@@ -161,6 +166,7 @@ data class ExternalPlayerInfo(
     val isInstalled: Boolean = false
 )
 
+@Immutable
 data class UserProfile(
     val id: String,
     val name: String,
@@ -175,6 +181,7 @@ fun defaultUserProfiles(): List<UserProfile> = listOf(
     UserProfile(id = "kids", name = "Kids", avatarIndex = 3, isKids = true)
 )
 
+@Immutable
 data class AppSettings(
     val parentalEnabled: Boolean = false,
     val parentalPinHash: String = "",

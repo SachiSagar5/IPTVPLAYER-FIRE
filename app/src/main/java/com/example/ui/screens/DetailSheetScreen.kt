@@ -23,11 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +56,7 @@ import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.MediaPosterCard
+import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
@@ -383,7 +382,7 @@ fun SeriesDetailScreen(
 
                             IconButton(onClick = { onExternalPlayEpisode(episode) }) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    imageVector = StreamFlixIcons.OpenInNew,
                                     contentDescription = "Open episode in external player",
                                     tint = SilverText
                                 )
@@ -566,7 +565,7 @@ private fun DetailHeaderBanner(
                         .testTag("detail_start_over_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Replay,
+                        imageVector = StreamFlixIcons.Replay,
                         contentDescription = null,
                         tint = PureWhite,
                         modifier = Modifier.size(18.dp)
@@ -591,7 +590,7 @@ private fun DetailHeaderBanner(
                         .testTag("detail_external_player_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        imageVector = StreamFlixIcons.OpenInNew,
                         contentDescription = null,
                         tint = PureWhite,
                         modifier = Modifier.size(18.dp)
