@@ -66,12 +66,12 @@ object StreamPlayerEngine {
 
         ContentType.MOVIE,
         ContentType.SERIES -> StreamBufferConfig(
-            minBufferMs = 30_000,
-            maxBufferMs = 60_000,
-            bufferForPlaybackMs = 1_500,
-            bufferForPlaybackAfterRebufferMs = 2_000,
-            backBufferMs = 20_000,
-            targetBufferBytes = 48 * 1024 * 1024,
+            minBufferMs = 20_000,
+            maxBufferMs = 45_000,
+            bufferForPlaybackMs = 1_200,
+            bufferForPlaybackAfterRebufferMs = 1_500,
+            backBufferMs = 15_000,
+            targetBufferBytes = 24 * 1024 * 1024,
             stallWatchdogTimeoutMs = 15_000L
         )
     }
@@ -229,13 +229,15 @@ object StreamPlayerEngine {
                 /* bufferForPlaybackAfterRebufferMs = */ bufferConfig.bufferForPlaybackAfterRebufferMs
             )
             .setTargetBufferBytes(bufferConfig.targetBufferBytes)
-            .setBackBuffer(bufferConfig.backBufferMs, /* retainBackBufferFromKeyframe = */ true)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBackBuffer(bufferConfig.backBufferMs, /* retainBackBufferFromKeyframe = */ false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        // Enable decoder fallback so Fire TV / Android TV boxes fall back cleanly instead of hanging on exotic profiles
+        // Enable asynchronous MediaCodec queueing + decoder fallback so Fire TV / Android TV boxes
+        // never hang inside MediaCodec.flush() when scrubbing or forwarding the progress bar.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
 
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
@@ -261,10 +263,13 @@ object StreamPlayerEngine {
             .setMediaSourceFactory(defaultMediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            // Strict main-thread timeout bounds prevent UI/ANR hangs if a server stalls during seek/release
+            .setReleaseTimeoutMs(500L)
+            .setDetachSurfaceTimeoutMs(500L)
             .build()
             .apply {
-                // Use CLOSEST_SYNC for Movies & Series so seeking jumps directly to the nearest keyframe
-                // instead of forcing the hardware decoder to fast-decode hundreds of discarded frames (which causes hangs)
+                // Use CLOSEST_SYNC for Movies & Series so forward/backward seeks jump directly to the
+                // nearest keyframe instead of forcing the decoder to burn through hundreds of inter-frames
                 if (item.contentType != ContentType.LIVE_TV) {
                     setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 }

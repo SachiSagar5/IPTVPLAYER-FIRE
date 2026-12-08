@@ -683,7 +683,20 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         localState.update { it.copy(activePlayerItem = null) }
     }
 
+    private var lastSavedProgressItemId: Long = -1L
+    private var lastSavedProgressPosMs: Long = -1L
+    private var lastSavedProgressAtMs: Long = 0L
+
     fun savePlaybackProgress(itemId: Long, positionMs: Long, durationMs: Long) {
+        val nowMs = System.currentTimeMillis()
+        val isDuplicate = itemId == lastSavedProgressItemId &&
+            kotlin.math.abs(positionMs - lastSavedProgressPosMs) < 3_000L &&
+            nowMs - lastSavedProgressAtMs < 4_000L
+        if (isDuplicate) return
+
+        lastSavedProgressItemId = itemId
+        lastSavedProgressPosMs = positionMs
+        lastSavedProgressAtMs = nowMs
         viewModelScope.launch {
             repository.updatePlaybackProgress(itemId, positionMs, durationMs)
         }

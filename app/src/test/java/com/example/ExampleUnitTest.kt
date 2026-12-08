@@ -15,6 +15,8 @@ import com.example.data.parser.StarterCatalogM3u
 import androidx.media3.common.MimeTypes
 import com.example.data.stalker.StalkerPortalClient
 import com.example.player.StreamPlayerEngine
+import com.example.player.VodSeekController
+import com.example.player.VodSeekState
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -335,14 +337,15 @@ class ExampleUnitTest {
         val movieCfg = StreamPlayerEngine.bufferConfigFor(ContentType.MOVIE)
         val seriesCfg = StreamPlayerEngine.bufferConfigFor(ContentType.SERIES)
 
-        // Responsive, lag-free buffers: VOD buffers deeper than Live TV with fast post-seek recovery & back-buffer
+        // Responsive, lag-free buffers: VOD avoids oversized GC allocations while maintaining fast post-seek resume & back-buffer
         assertTrue(liveCfg.minBufferMs >= 20_000)
         assertTrue(liveCfg.maxBufferMs >= 45_000)
         assertTrue(liveCfg.targetBufferBytes >= 32 * 1024 * 1024)
-        assertTrue(movieCfg.minBufferMs >= 30_000)
-        assertTrue(movieCfg.maxBufferMs >= 60_000)
-        assertTrue(movieCfg.bufferForPlaybackAfterRebufferMs <= 2_500)
-        assertTrue(movieCfg.backBufferMs >= 20_000)
+        assertTrue(movieCfg.minBufferMs >= 20_000)
+        assertTrue(movieCfg.maxBufferMs >= 45_000)
+        assertTrue(movieCfg.bufferForPlaybackAfterRebufferMs <= 2_000)
+        assertTrue(movieCfg.backBufferMs >= 15_000)
+        assertTrue(movieCfg.targetBufferBytes <= 32 * 1024 * 1024)
         assertEquals(movieCfg, seriesCfg)
 
         // Safe VOD seek clamping prevents EOF stalls/hangs
@@ -573,6 +576,95 @@ class ExampleUnitTest {
         assertEquals(2, summary.movieCount)
         assertEquals(1, summary.seriesCount)
         assertEquals("1 Live · 2 Movies · 1 Series", summary.formatBreakdown())
+    }
+
+    @Test
+    fun vodSeekController_handlesForwardProgressBarDragCancelsStaleDragsAndLocksInFlightSeek() {
+        val durationMs = 7_200_000L // 2-hour movie
+        var state = VodSeekState()
+
+        // 1. Rapid 100-frame forward drag across progress bar never queues intermediate seeks
+        for (i in 1..100) {
+            val fraction = (i * 0.006f).coerceIn(0f, 1f) // scrubs forward to 60% (72 min)
+            state = VodSeekController.onSliderDrag(state, fraction, durationMs, nowMs = 1_000L + i * 16L)
+            assertTrue(state.isDragging)
+            assertEquals(null, state.pendingTargetMs)
+        }
+        assertEquals(4_320_000L, state.dragPreviewMs)
+        assertEquals(4_320_000L, state.displayedPositionMs(exoPositionMs = 60_000L))
+
+        // 2. Releasing slider queues ONE debounced seek
+        state = VodSeekController.onSliderDragFinished(state, durationMs)
+        assertFalse(state.isDragging)
+        assertEquals(4_320_000L, state.pendingTargetMs)
+        val v1 = state.pendingVersion
+
+        // 3. Re-grabbing slider before debounce expires cancels the first queued seek cleanly
+        state = VodSeekController.onSliderDrag(state, 0.75f, durationMs, nowMs = 3_000L)
+        assertTrue(state.isDragging)
+        assertEquals(null, state.pendingTargetMs)
+        assertTrue("Re-grabbing slider must bump pendingVersion to cancel prior debounce", state.pendingVersion > v1)
+        assertEquals(5_400_000L, state.dragPreviewMs)
+
+        // 4. Release & dispatch seek -> locks displayed position against stale ExoPlayer polls
+        state = VodSeekController.onSliderDragFinished(state, durationMs)
+        val target = state.pendingTargetMs!!
+        state = VodSeekController.onSeekDispatched(state, target, nowMs = 3_150L)
+        assertEquals(null, state.pendingTargetMs)
+        assertEquals(5_400_000L, state.inFlightSeekTargetMs)
+
+        // Poll 300ms later while ExoPlayer still reports old position (60s): UI must NOT snap backwards!
+        state = VodSeekController.onPlayerPositionPolled(
+            state = state,
+            exoPositionMs = 60_000L,
+            isExoReady = false,
+            durationMs = durationMs,
+            nowMs = 3_450L
+        )
+        assertEquals(5_400_000L, state.displayedPositionMs(exoPositionMs = 60_000L))
+
+        // Poll once ExoPlayer arrives at keyframe near target & is ready: lock releases cleanly
+        state = VodSeekController.onPlayerPositionPolled(
+            state = state,
+            exoPositionMs = 5_399_200L,
+            isExoReady = true,
+            durationMs = durationMs,
+            nowMs = 3_900L
+        )
+        assertEquals(null, state.inFlightSeekTargetMs)
+        assertEquals(5_399_200L, state.displayedPositionMs(exoPositionMs = 5_399_200L))
+
+        // 5. Interrupted drag (touch canceled, onValueChangeFinished never fired) auto-recovers so bar never freezes
+        var stuck = VodSeekController.onSliderDrag(VodSeekState(), 0.50f, durationMs, nowMs = 10_000L)
+        assertTrue(stuck.isDragging)
+        stuck = VodSeekController.onPlayerPositionPolled(
+            state = stuck,
+            exoPositionMs = 60_000L,
+            isExoReady = true,
+            durationMs = durationMs,
+            nowMs = 10_000L + VodSeekController.STALE_DRAG_RECOVERY_MS + 100L
+        )
+        assertFalse("Stale drag must auto-recover", stuck.isDragging)
+        assertEquals(3_600_000L, stuck.pendingTargetMs)
+
+        // 6. HUD hiding mid-drag commits cleanly instead of freezing isDragging=true
+        var hudDrag = VodSeekController.onSliderDrag(VodSeekState(), 0.9999f, durationMs, nowMs = 20_000L)
+        hudDrag = VodSeekController.onHudHidden(hudDrag, durationMs)
+        assertFalse(hudDrag.isDragging)
+        assertEquals(durationMs - 1_500L, hudDrag.pendingTargetMs) // clamped safely away from EOF
+
+        // 7. Rapid D-pad forward burst (25 consecutive +10s presses) accumulates cleanly & clamps away from EOF
+        var dpad = VodSeekState()
+        repeat(25) {
+            dpad = VodSeekController.onRelativeSeekStep(
+                state = dpad,
+                deltaMs = +10_000L,
+                currentExoPositionMs = durationMs - 60_000L,
+                durationMs = durationMs
+            )
+        }
+        assertEquals(durationMs - 1_500L, dpad.pendingTargetMs)
+        assertEquals(25, dpad.pendingVersion)
     }
 }
 
