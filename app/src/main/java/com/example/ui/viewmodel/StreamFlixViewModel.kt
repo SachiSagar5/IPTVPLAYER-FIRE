@@ -904,22 +904,31 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 localState.update {
                     it.copy(
                         syncedPhoneCredentialsDraft = synced,
-                        statusMessage = if (synced.autoConnect) {
-                            "MAC credentials received from phone — connecting Stalker Portal…"
-                        } else {
-                            "MAC credentials received from phone and filled into Stalker form."
+                        statusMessage = when {
+                            synced.isM3uLink && synced.autoConnect ->
+                                "M3U link received from phone — loading playlist…"
+                            synced.isM3uLink ->
+                                "M3U link received from phone and filled into M3U form."
+                            synced.autoConnect ->
+                                "MAC credentials received from phone — connecting Stalker Portal…"
+                            else ->
+                                "MAC credentials received from phone and filled into Stalker form."
                         }
                     )
                 }
                 if (synced.autoConnect) {
-                    importStalkerPortal(
-                        name = synced.name,
-                        portalUrl = synced.portalUrl,
-                        macAddress = synced.macAddress,
-                        serialNumber = synced.serialNumber,
-                        deviceId1 = synced.deviceId1,
-                        deviceId2 = synced.deviceId2
-                    )
+                    if (synced.isM3uLink) {
+                        importM3uUrl(name = synced.name, url = synced.m3uUrl)
+                    } else {
+                        importStalkerPortal(
+                            name = synced.name,
+                            portalUrl = synced.portalUrl,
+                            macAddress = synced.macAddress,
+                            serialNumber = synced.serialNumber,
+                            deviceId1 = synced.deviceId1,
+                            deviceId2 = synced.deviceId2
+                        )
+                    }
                 } else {
                     navigateTo(AppDestination.PLAYLISTS)
                 }

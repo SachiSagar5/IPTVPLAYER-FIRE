@@ -7,6 +7,8 @@ import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
 import com.example.data.network.PhoneCredentialSyncServer
 import com.example.data.network.PhoneSyncedMacCredentials
+import com.example.data.parser.CredentialAutoDetector
+import com.example.data.parser.DetectedCredentials
 import com.example.data.parser.M3uExporter
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
@@ -348,6 +350,57 @@ class ExampleUnitTest {
         assertEquals(MimeTypes.APPLICATION_MPD, StreamPlayerEngine.inferMimeType("https://cdn.example.com/movie/manifest.mpd"))
         assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470.ts"))
         assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470"))
+    }
+
+    @Test
+    fun credentialAutoDetector_detectsStalkerM3uXtreamAndRawFormats() {
+        // 1. Multi-line Stalker MAG message with SN & Device IDs
+        val stalkerMsg = """
+            🌐 Portal: http://tv.fusion4k.cc:8080/stalker_portal/c/
+            📡 MAC: 00-1a-79-ab-cd-ef
+            SN: 3CD783AD56872
+            Device ID 1: 4F8A1234567890ABCDEF
+        """.trimIndent()
+        val stalker = CredentialAutoDetector.detect(stalkerMsg) as DetectedCredentials.StalkerPortal
+        assertEquals("http://tv.fusion4k.cc:8080/stalker_portal/c/", stalker.portalUrl)
+        assertEquals("00:1A:79:AB:CD:EF", stalker.macAddress)
+        assertEquals("3CD783AD56872", stalker.serialNumber)
+        assertEquals("4F8A1234567890ABCDEF", stalker.deviceId1)
+        assertEquals("4F8A1234567890ABCDEF", stalker.deviceId2)
+        assertEquals("Fusion4k", stalker.name)
+
+        // 2. Scheme-less portal + compact 12-hex MAC
+        val compactStalker = CredentialAutoDetector.detect(
+            "Portal: box.myiptv.net:25461/c/\nMAC: 001A79112233"
+        ) as DetectedCredentials.StalkerPortal
+        assertEquals("http://box.myiptv.net:25461/c/", compactStalker.portalUrl)
+        assertEquals("00:1A:79:11:22:33", compactStalker.macAddress)
+
+        // 3. Direct M3U link inside labeled text
+        val m3u = CredentialAutoDetector.detect(
+            "Playlist Name: Kannada 4K\nM3U Link: https://iptv.example.org/get.php?username=demo&password=pass&type=m3u_plus"
+        ) as DetectedCredentials.M3uLink
+        assertFalse(m3u.derivedFromXtream)
+        assertEquals("Kannada 4K", m3u.name)
+        assertEquals("https://iptv.example.org/get.php?username=demo&password=pass&type=m3u_plus", m3u.m3uUrl)
+
+        // 4. Xtream Codes credentials -> converted into M3U Plus link
+        val xtream = CredentialAutoDetector.detect(
+            "Host: http://stream.provider.net:8080\nUsername: ravi99\nPassword: secret123"
+        ) as DetectedCredentials.M3uLink
+        assertTrue(xtream.derivedFromXtream)
+        assertEquals(
+            "http://stream.provider.net:8080/get.php?username=ravi99&password=secret123&type=m3u_plus&output=m3u8",
+            xtream.m3uUrl
+        )
+
+        // 5. Raw #EXTM3U content
+        val raw = CredentialAutoDetector.detect(StarterCatalogM3u.SAMPLE_M3U_CONTENT) as DetectedCredentials.RawM3u
+        assertTrue(raw.estimatedEntries > 1)
+
+        // 6. Incomplete MAC-only text returns helpful hint
+        val incomplete = CredentialAutoDetector.detect("MAC: 00:1A:79:99:88:77") as DetectedCredentials.Incomplete
+        assertEquals("00:1A:79:99:88:77", incomplete.detectedMac)
     }
 }
 

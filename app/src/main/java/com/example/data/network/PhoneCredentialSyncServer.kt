@@ -1,6 +1,8 @@
 package com.example.data.network
 
 import androidx.compose.runtime.Immutable
+import com.example.data.parser.CredentialAutoDetector
+import com.example.data.parser.DetectedCredentials
 import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,8 +33,12 @@ data class PhoneSyncedMacCredentials(
     val serialNumber: String,
     val deviceId1: String,
     val deviceId2: String,
-    val autoConnect: Boolean
-)
+    val autoConnect: Boolean,
+    val m3uUrl: String = ""
+) {
+    val isM3uLink: Boolean
+        get() = m3uUrl.isNotBlank() && macAddress.isBlank()
+}
 
 @Immutable
 data class QrSyncSessionState(
@@ -190,16 +196,44 @@ class PhoneCredentialSyncServer {
                         return
                     }
 
-                    val name = formParams["name"].orEmpty().trim().take(80)
-                    val portalUrl = formParams["portal_url"].orEmpty().trim().take(512)
-                    val rawMac = formParams["mac_address"].orEmpty().trim().take(32)
-                    val serial = formParams["serial_number"].orEmpty().trim().uppercase().take(64)
-                    val deviceId1 = formParams["device_id1"].orEmpty().trim().uppercase().take(128)
-                    val deviceId2 = formParams["device_id2"].orEmpty().trim().uppercase().take(128)
+                    val rawSmartPaste = formParams["smart_paste"].orEmpty().trim().take(8_192)
+                    var name = formParams["name"].orEmpty().trim().take(80)
+                    var portalUrl = formParams["portal_url"].orEmpty().trim().take(512)
+                    var rawMac = formParams["mac_address"].orEmpty().trim().take(32)
+                    var serial = formParams["serial_number"].orEmpty().trim().uppercase().take(64)
+                    var deviceId1 = formParams["device_id1"].orEmpty().trim().uppercase().take(128)
+                    var deviceId2 = formParams["device_id2"].orEmpty().trim().uppercase().take(128)
+                    var m3uUrl = formParams["m3u_url"].orEmpty().trim().take(1024)
                     val autoConnect = formParams["auto_connect"] == "1"
 
-                    val normalizedMac = StalkerPortalClient.normalizeMac(rawMac)
-                    val validationError = validateSubmission(portalUrl, normalizedMac)
+                    // Server-side Auto-Detect fallback if user pasted raw credentials and tapped Sync directly
+                    if (rawSmartPaste.isNotBlank() && (portalUrl.isBlank() && m3uUrl.isBlank())) {
+                        when (val detected = CredentialAutoDetector.detect(rawSmartPaste)) {
+                            is DetectedCredentials.StalkerPortal -> {
+                                if (name.isBlank()) name = detected.name
+                                portalUrl = detected.portalUrl
+                                rawMac = detected.macAddress
+                                if (serial.isBlank()) serial = detected.serialNumber
+                                if (deviceId1.isBlank()) deviceId1 = detected.deviceId1
+                                if (deviceId2.isBlank()) deviceId2 = detected.deviceId2
+                            }
+                            is DetectedCredentials.M3uLink -> {
+                                if (name.isBlank()) name = detected.name
+                                m3uUrl = detected.m3uUrl
+                                rawMac = ""
+                                portalUrl = ""
+                            }
+                            else -> Unit
+                        }
+                    }
+
+                    val isM3uSubmission = m3uUrl.isNotBlank() && (portalUrl.isBlank() || !StalkerPortalClient.isValidMac(StalkerPortalClient.normalizeMac(rawMac)))
+                    val normalizedMac = if (isM3uSubmission) "" else StalkerPortalClient.normalizeMac(rawMac)
+                    val validationError = if (isM3uSubmission) {
+                        validateM3uSubmission(m3uUrl)
+                    } else {
+                        validateSubmission(portalUrl, normalizedMac)
+                    }
                     if (validationError != null) {
                         writeHtmlResponse(
                             output,
@@ -214,21 +248,37 @@ class PhoneCredentialSyncServer {
                                 serialNumber = serial,
                                 deviceId1 = deviceId1,
                                 deviceId2 = deviceId2,
+                                m3uUrl = m3uUrl,
+                                smartPaste = rawSmartPaste,
                                 autoConnect = autoConnect
                             )
                         )
                         return
                     }
 
-                    val synced = PhoneSyncedMacCredentials(
-                        name = name,
-                        portalUrl = portalUrl,
-                        macAddress = normalizedMac,
-                        serialNumber = serial,
-                        deviceId1 = deviceId1,
-                        deviceId2 = deviceId2.ifBlank { deviceId1 },
-                        autoConnect = autoConnect
-                    )
+                    val synced = if (isM3uSubmission) {
+                        PhoneSyncedMacCredentials(
+                            name = name,
+                            portalUrl = "",
+                            macAddress = "",
+                            serialNumber = "",
+                            deviceId1 = "",
+                            deviceId2 = "",
+                            autoConnect = autoConnect,
+                            m3uUrl = m3uUrl
+                        )
+                    } else {
+                        PhoneSyncedMacCredentials(
+                            name = name,
+                            portalUrl = portalUrl,
+                            macAddress = normalizedMac,
+                            serialNumber = serial,
+                            deviceId1 = deviceId1,
+                            deviceId2 = deviceId2.ifBlank { deviceId1 },
+                            autoConnect = autoConnect,
+                            m3uUrl = ""
+                        )
+                    }
 
                     _state.value = _state.value.copy(
                         isRunning = false,
@@ -268,9 +318,18 @@ class PhoneCredentialSyncServer {
         }
     }
 
+    private fun validateM3uSubmission(m3uUrl: String): String? {
+        val parsedUri = runCatching { URI(m3uUrl) }.getOrNull()
+        val scheme = parsedUri?.scheme?.lowercase().orEmpty()
+        if ((scheme != "http" && scheme != "https") || parsedUri?.host.isNullOrBlank()) {
+            return "M3U link must be a valid http:// or https:// URL."
+        }
+        return null
+    }
+
     private fun validateSubmission(portalUrl: String, normalizedMac: String): String? {
         if (portalUrl.isBlank()) {
-            return "Please enter your Stalker / MAC Portal URL."
+            return "Please paste credentials in Auto-Detect or enter your Portal URL."
         }
         val parsedUri = runCatching { URI(portalUrl) }.getOrNull()
         val scheme = parsedUri?.scheme?.lowercase().orEmpty()
@@ -402,6 +461,8 @@ class PhoneCredentialSyncServer {
         serialNumber: String = "",
         deviceId1: String = "",
         deviceId2: String = "",
+        m3uUrl: String = "",
+        smartPaste: String = "",
         autoConnect: Boolean = true
     ): String {
         val errorHtml = if (!errorBanner.isNullOrBlank()) {
@@ -470,18 +531,33 @@ class PhoneCredentialSyncServer {
       color: #D4D4D4;
       margin: 12px 0 6px;
     }
-    input[type="text"], input[type="url"] {
+    input[type="text"], input[type="url"], textarea {
       width: 100%;
       padding: 13px 14px;
       background: #0D0D0D;
       border: 1px solid #353535;
       border-radius: 10px;
       color: #FFFFFF;
-      font-size: 16px;
+      font-size: 15px;
+      font-family: inherit;
       outline: none;
     }
-    input:focus {
+    input:focus, textarea:focus {
       border-color: #E50914;
+    }
+    .detect-box {
+      background: rgba(229, 9, 20, 0.08);
+      border: 1px solid rgba(229, 9, 20, 0.45);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+    .detect-badge {
+      display: none;
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #46D369;
     }
     .row {
       display: flex;
@@ -536,20 +612,29 @@ class PhoneCredentialSyncServer {
   <div class="container">
     <div class="brand">STREAMFLIX</div>
     <h1>Sync MAC Portal to TV</h1>
-    <p class="subtitle">Paste or type your Stalker / MAG portal details below. They will transfer directly over your local Wi-Fi.</p>
+    <p class="subtitle">Paste raw provider text into Auto-Detect below (works for both M3U links and Stalker MAC portals), or enter fields manually.</p>
     $errorHtml
     <form method="POST" action="/submit">
       <input type="hidden" name="token" value="${escapeHtml(token)}" />
 
-      <label for="name">Portal Name (Optional)</label>
-      <input id="name" name="name" type="text" value="${escapeHtml(name)}" placeholder="e.g. Living Room Stalker TV" />
+      <div class="detect-box">
+        <label for="smart_paste" style="margin-top:0;color:#FFFFFF;">Auto-Detect Paste Box (M3U / Xtream / Stalker MAC)</label>
+        <textarea id="smart_paste" name="smart_paste" rows="3" placeholder="Paste any M3U link, Xtream credentials, or Stalker Portal + MAC text here..." oninput="autoDetect(this.value)">${escapeHtml(smartPaste)}</textarea>
+        <div id="detect_badge" class="detect-badge"></div>
+      </div>
 
-      <label for="portal_url">Stalker / MAC Portal URL *</label>
-      <input id="portal_url" name="portal_url" type="url" required value="${escapeHtml(portalUrl)}" placeholder="http://portal.example.com/stalker_portal/server/load.php" />
+      <label for="name">Portal / Playlist Name (Optional)</label>
+      <input id="name" name="name" type="text" value="${escapeHtml(name)}" placeholder="e.g. Living Room IPTV" />
 
-      <label for="mac_address">MAG MAC Address *</label>
+      <label for="m3u_url">M3U Playlist Link (Auto-filled if M3U / Xtream pasted)</label>
+      <input id="m3u_url" name="m3u_url" type="url" value="${escapeHtml(m3uUrl)}" placeholder="https://provider.example.com/playlist.m3u8" />
+
+      <label for="portal_url">Stalker / MAC Portal URL</label>
+      <input id="portal_url" name="portal_url" type="url" value="${escapeHtml(portalUrl)}" placeholder="http://portal.example.com/stalker_portal/server/load.php" />
+
+      <label for="mac_address">MAG MAC Address</label>
       <div class="row">
-        <input id="mac_address" name="mac_address" type="text" required value="${escapeHtml(macAddress)}" placeholder="00:1A:79:XX:XX:XX" autocapitalize="characters" />
+        <input id="mac_address" name="mac_address" type="text" value="${escapeHtml(macAddress)}" placeholder="00:1A:79:XX:XX:XX" autocapitalize="characters" />
         <button type="button" class="mini-btn" onclick="genMac()">Random</button>
       </div>
 
@@ -567,7 +652,7 @@ class PhoneCredentialSyncServer {
 
       <label class="check-row">
         <input type="checkbox" name="auto_connect" value="1" $checkedAttr />
-        <span>Connect portal immediately on StreamFlix</span>
+        <span>Connect immediately on StreamFlix</span>
       </label>
 
       <button type="submit" class="submit-btn">Sync Credentials to App</button>
@@ -582,6 +667,49 @@ class PhoneCredentialSyncServer {
     function copyDev1() {
       document.getElementById('device_id2').value = document.getElementById('device_id1').value;
     }
+    function autoDetect(text) {
+      var badge = document.getElementById('detect_badge');
+      if (!text || !text.trim()) { badge.style.display = 'none'; return; }
+      var urls = text.match(/https?:\/\/[^\s<>"'`)\]]+/gi) || [];
+      var macMatch = text.match(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i);
+      var snMatch = text.match(/(?:serial(?:\s*number)?|s\/n|\bsn)\s*[:=\-]\s*([a-z0-9\-]{6,40})/i);
+      var dev1Match = text.match(/(?:device[_\s-]*id[_\s-]*1|dev1|id1)\s*[:=\-]\s*([a-z0-9]{8,128})/i);
+      var dev2Match = text.match(/(?:device[_\s-]*id[_\s-]*2|dev2|id2)\s*[:=\-]\s*([a-z0-9]{8,128})/i);
+      var userMatch = text.match(/(?:username|user(?:\s*name)?|login)\s*[:=\-]\s*([^\s,;"']+)/i);
+      var passMatch = text.match(/(?:password|pass(?:word)?|pwd)\s*[:=\-]\s*([^\s,;"']+)/i);
+
+      if (macMatch && urls.length > 0) {
+        var mac = macMatch[0].replace(/-/g, ':').toUpperCase();
+        document.getElementById('portal_url').value = urls[0];
+        document.getElementById('mac_address').value = mac;
+        document.getElementById('m3u_url').value = '';
+        if (snMatch) document.getElementById('serial_number').value = snMatch[1].toUpperCase();
+        if (dev1Match) document.getElementById('device_id1').value = dev1Match[1].toUpperCase();
+        if (dev2Match) document.getElementById('device_id2').value = dev2Match[1].toUpperCase();
+        badge.textContent = 'Auto-detected: MAC / Stalker Portal (' + mac + ')';
+        badge.style.display = 'block';
+        return;
+      }
+      if (urls.length > 0 && userMatch && passMatch && !/get\.php/i.test(urls[0])) {
+        var base = urls[0].replace(/\/+$/, '');
+        var m3u = base + '/get.php?username=' + encodeURIComponent(userMatch[1]) + '&password=' + encodeURIComponent(passMatch[1]) + '&type=m3u_plus&output=m3u8';
+        document.getElementById('m3u_url').value = m3u;
+        document.getElementById('portal_url').value = '';
+        document.getElementById('mac_address').value = '';
+        badge.textContent = 'Auto-detected: Xtream Codes → M3U Link';
+        badge.style.display = 'block';
+        return;
+      }
+      if (urls.length > 0) {
+        document.getElementById('m3u_url').value = urls[0];
+        document.getElementById('portal_url').value = '';
+        document.getElementById('mac_address').value = '';
+        badge.textContent = 'Auto-detected: M3U Playlist Link';
+        badge.style.display = 'block';
+      } else {
+        badge.style.display = 'none';
+      }
+    }
   </script>
 </body>
 </html>
@@ -589,10 +717,24 @@ class PhoneCredentialSyncServer {
     }
 
     private fun renderSuccessPage(creds: PhoneSyncedMacCredentials): String {
-        val actionMsg = if (creds.autoConnect) {
-            "StreamFlix is now authenticating and syncing your Live TV, Movies, and Series."
+        val actionMsg = if (creds.isM3uLink) {
+            if (creds.autoConnect) {
+                "StreamFlix is now loading your M3U playlist."
+            } else {
+                "Your M3U link has been filled into the Add M3U Playlist form on StreamFlix."
+            }
         } else {
-            "Your credentials have been filled into the Stalker Portal form on StreamFlix."
+            if (creds.autoConnect) {
+                "StreamFlix is now authenticating and syncing your Live TV, Movies, and Series."
+            } else {
+                "Your credentials have been filled into the Stalker Portal form on StreamFlix."
+            }
+        }
+        val detailsHtml = if (creds.isM3uLink) {
+            """<div><strong>M3U Link:</strong> ${escapeHtml(creds.m3uUrl)}</div>"""
+        } else {
+            """<div><strong>Portal:</strong> ${escapeHtml(creds.portalUrl)}</div>
+      <div style="margin-top:6px;"><strong>MAC:</strong> ${escapeHtml(creds.macAddress)}</div>"""
         }
         return """
 <!DOCTYPE html>
@@ -648,8 +790,7 @@ class PhoneCredentialSyncServer {
     <h1>Synced to StreamFlix!</h1>
     <p>${escapeHtml(actionMsg)}</p>
     <div class="meta">
-      <div><strong>Portal:</strong> ${escapeHtml(creds.portalUrl)}</div>
-      <div style="margin-top:6px;"><strong>MAC:</strong> ${escapeHtml(creds.macAddress)}</div>
+      $detailsHtml
     </div>
     <p style="margin-top:16px;font-size:12px;">You can now close this browser tab.</p>
   </div>

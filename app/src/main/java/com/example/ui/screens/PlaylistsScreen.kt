@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,12 +56,15 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PlaylistSourceType
+import com.example.data.parser.CredentialAutoDetector
+import com.example.data.parser.DetectedCredentials
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.isConfirmKey
@@ -104,12 +109,17 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
 
-    // Both input sections are collapsed by default so TV remote D-pad can scroll effortlessly
+    // All input sections are collapsed by default so TV remote D-pad can scroll effortlessly
     // straight down to Saved IPTV Sources without getting stuck inside form inputs.
+    var autoDetectSectionExpanded by remember { mutableStateOf(false) }
     var m3uSectionExpanded by remember { mutableStateOf(false) }
     var stalkerSectionExpanded by remember { mutableStateOf(false) }
     var stalkerAdvancedExpanded by remember { mutableStateOf(false) }
+
+    var autoDetectInput by remember { mutableStateOf("") }
+    var autoDetectStatusBanner by remember { mutableStateOf<String?>(null) }
 
     var m3uInputMode by remember { mutableStateOf(M3uInputMode.M3U_URL) }
     var m3uPlaylistName by remember { mutableStateOf("") }
@@ -123,18 +133,117 @@ fun PlaylistsScreen(
     var stalkerDeviceId1 by remember { mutableStateOf("") }
     var stalkerDeviceId2 by remember { mutableStateOf("") }
 
+    val detectedCredentials = remember(autoDetectInput) {
+        CredentialAutoDetector.detect(autoDetectInput)
+    }
+
+    fun applyDetectedToForm(detected: DetectedCredentials, connectImmediately: Boolean) {
+        when (detected) {
+            is DetectedCredentials.StalkerPortal -> {
+                stalkerPortalName = detected.name
+                stalkerPortalUrl = detected.portalUrl
+                stalkerMacAddress = detected.macAddress
+                stalkerSerialNumber = detected.serialNumber
+                stalkerDeviceId1 = detected.deviceId1
+                stalkerDeviceId2 = detected.deviceId2
+                if (detected.serialNumber.isNotBlank() ||
+                    detected.deviceId1.isNotBlank() ||
+                    detected.deviceId2.isNotBlank()
+                ) {
+                    stalkerAdvancedExpanded = true
+                }
+                autoDetectSectionExpanded = false
+                m3uSectionExpanded = false
+                if (connectImmediately) {
+                    stalkerSectionExpanded = false
+                    autoDetectInput = ""
+                    autoDetectStatusBanner = null
+                    onImportStalkerPortal(
+                        detected.name,
+                        detected.portalUrl,
+                        detected.macAddress,
+                        detected.serialNumber,
+                        detected.deviceId1,
+                        detected.deviceId2
+                    )
+                } else {
+                    stalkerSectionExpanded = true
+                    autoDetectStatusBanner = "Auto-filled MAC / Stalker Portal form."
+                }
+            }
+
+            is DetectedCredentials.M3uLink -> {
+                m3uInputMode = M3uInputMode.M3U_URL
+                m3uPlaylistName = detected.name
+                m3uUrl = detected.m3uUrl
+                autoDetectSectionExpanded = false
+                stalkerSectionExpanded = false
+                if (connectImmediately) {
+                    m3uSectionExpanded = false
+                    autoDetectInput = ""
+                    autoDetectStatusBanner = null
+                    onImportUrl(detected.name, detected.m3uUrl)
+                } else {
+                    m3uSectionExpanded = true
+                    autoDetectStatusBanner = "Auto-filled M3U Link form."
+                }
+            }
+
+            is DetectedCredentials.RawM3u -> {
+                m3uInputMode = M3uInputMode.RAW_M3U
+                m3uPlaylistName = detected.name
+                rawM3uText = detected.rawText
+                autoDetectSectionExpanded = false
+                stalkerSectionExpanded = false
+                if (connectImmediately) {
+                    m3uSectionExpanded = false
+                    autoDetectInput = ""
+                    autoDetectStatusBanner = null
+                    onImportRawText(detected.name, detected.rawText)
+                } else {
+                    m3uSectionExpanded = true
+                    autoDetectStatusBanner = "Auto-filled Paste M3U form."
+                }
+            }
+
+            is DetectedCredentials.Incomplete -> {
+                if (!detected.detectedUrl.isNullOrBlank()) {
+                    stalkerPortalUrl = detected.detectedUrl
+                }
+                if (!detected.detectedMac.isNullOrBlank()) {
+                    stalkerMacAddress = detected.detectedMac
+                }
+                if (!detected.detectedUrl.isNullOrBlank() || !detected.detectedMac.isNullOrBlank()) {
+                    autoDetectSectionExpanded = false
+                    m3uSectionExpanded = false
+                    stalkerSectionExpanded = true
+                    autoDetectStatusBanner = "Filled detected field into Stalker Portal form."
+                }
+            }
+        }
+    }
+
     LaunchedEffect(uiState.syncedPhoneCredentialsDraft) {
         val synced = uiState.syncedPhoneCredentialsDraft ?: return@LaunchedEffect
-        stalkerSectionExpanded = true
-        m3uSectionExpanded = false
-        stalkerPortalName = synced.name
-        stalkerPortalUrl = synced.portalUrl
-        stalkerMacAddress = synced.macAddress
-        stalkerSerialNumber = synced.serialNumber
-        stalkerDeviceId1 = synced.deviceId1
-        stalkerDeviceId2 = synced.deviceId2
-        if (synced.serialNumber.isNotBlank() || synced.deviceId1.isNotBlank() || synced.deviceId2.isNotBlank()) {
-            stalkerAdvancedExpanded = true
+        autoDetectSectionExpanded = false
+        if (synced.isM3uLink) {
+            m3uSectionExpanded = !synced.autoConnect
+            stalkerSectionExpanded = false
+            m3uInputMode = M3uInputMode.M3U_URL
+            m3uPlaylistName = synced.name
+            m3uUrl = synced.m3uUrl
+        } else {
+            stalkerSectionExpanded = !synced.autoConnect
+            m3uSectionExpanded = false
+            stalkerPortalName = synced.name
+            stalkerPortalUrl = synced.portalUrl
+            stalkerMacAddress = synced.macAddress
+            stalkerSerialNumber = synced.serialNumber
+            stalkerDeviceId1 = synced.deviceId1
+            stalkerDeviceId2 = synced.deviceId2
+            if (synced.serialNumber.isNotBlank() || synced.deviceId1.isNotBlank() || synced.deviceId2.isNotBlank()) {
+                stalkerAdvancedExpanded = true
+            }
         }
         onConsumeSyncedPhoneDraft()
     }
@@ -160,15 +269,188 @@ fun PlaylistsScreen(
                     color = PureWhite
                 )
                 Text(
-                    text = "Expand a source section below to add an M3U playlist or MAC / Stalker portal, or scroll directly to your saved sources.",
+                    text = "Use Auto-Detect to paste raw credentials, expand M3U or MAC Portal manually, or scroll directly to your saved sources.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverText
                 )
             }
         }
 
+        if (!autoDetectStatusBanner.isNullOrBlank()) {
+            item(key = "auto_detect_status_banner") {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MatchGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, MatchGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = StreamFlixIcons.AutoAwesome,
+                                contentDescription = null,
+                                tint = MatchGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = autoDetectStatusBanner.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = PureWhite
+                            )
+                        }
+                        Text(
+                            text = "Dismiss",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MatchGreen,
+                            modifier = Modifier
+                                .clickable { autoDetectStatusBanner = null }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // COLLAPSIBLE SECTION 1: AUTO-DETECT CREDENTIALS (Collapsed by default)
+        // =====================================================================
+        item(key = "collapse_header_auto_detect") {
+            CollapsibleSourceHeader(
+                title = "Auto-Detect Credentials",
+                subtitle = "Paste M3U link, Xtream login, or Stalker MAC text — auto-fills M3U or MAC Portal",
+                icon = StreamFlixIcons.AutoAwesome,
+                expanded = autoDetectSectionExpanded,
+                onToggle = {
+                    val next = !autoDetectSectionExpanded
+                    autoDetectSectionExpanded = next
+                    if (next) {
+                        m3uSectionExpanded = false
+                        stalkerSectionExpanded = false
+                    }
+                },
+                testTagName = "collapsible_auto_detect_header"
+            )
+        }
+
+        if (autoDetectSectionExpanded) {
+            item(key = "auto_detect_quick_actions") {
+                SectionRowCard {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                    if (clipText.isNotBlank()) {
+                                        autoDetectInput = clipText
+                                    }
+                                },
+                                border = BorderStroke(1.dp, NetflixCrimson),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("auto_detect_paste_clipboard_button")
+                            ) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.ContentPaste,
+                                    contentDescription = "Paste credentials from clipboard",
+                                    tint = NetflixCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Paste Clipboard", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenQrPhoneSync,
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("auto_detect_qr_phone_button")
+                            ) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.QrCode,
+                                    contentDescription = "Scan QR to paste from phone",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Paste via Phone QR", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        if (autoDetectInput.isNotBlank()) {
+                            item {
+                                OutlinedButton(
+                                    onClick = { autoDetectInput = "" },
+                                    border = BorderStroke(1.dp, SubtleBorder),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .testTag("auto_detect_clear_button")
+                                ) {
+                                    Text("Clear", color = SilverText, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "auto_detect_paste_field") {
+                SectionRowCard {
+                    OutlinedTextField(
+                        value = autoDetectInput,
+                        onValueChange = { autoDetectInput = it },
+                        label = { Text("Paste Credentials (M3U, Xtream, or Stalker MAC)") },
+                        placeholder = {
+                            Text(
+                                "e.g.\nPortal: http://tv.example.com:8080/c/\nMAC: 00:1A:79:12:34:56\n— or paste any M3U / Xtream link",
+                                color = MutedText
+                            )
+                        },
+                        minLines = 3,
+                        maxLines = 6,
+                        colors = fieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auto_detect_credentials_input")
+                    )
+                }
+            }
+
+            if (autoDetectInput.isNotBlank()) {
+                item(key = "auto_detect_preview_card") {
+                    SectionRowCard {
+                        AutoDetectPreviewContent(
+                            detected = detectedCredentials,
+                            isBusy = uiState.isImportingPlaylist,
+                            onFillIntoForm = { applyDetectedToForm(detectedCredentials, connectImmediately = false) },
+                            onConnectNow = { applyDetectedToForm(detectedCredentials, connectImmediately = true) }
+                        )
+                    }
+                }
+            }
+        }
+
         // ============================================================
-        // COLLAPSIBLE SECTION 1: ADD M3U PLAYLIST (Collapsed by default)
+        // COLLAPSIBLE SECTION 2: ADD M3U PLAYLIST (Collapsed by default)
         // ============================================================
         item(key = "collapse_header_m3u") {
             CollapsibleSourceHeader(
@@ -179,7 +461,10 @@ fun PlaylistsScreen(
                 onToggle = {
                     val next = !m3uSectionExpanded
                     m3uSectionExpanded = next
-                    if (next) stalkerSectionExpanded = false
+                    if (next) {
+                        autoDetectSectionExpanded = false
+                        stalkerSectionExpanded = false
+                    }
                 },
                 testTagName = "collapsible_m3u_header"
             )
@@ -366,7 +651,7 @@ fun PlaylistsScreen(
         }
 
         // =====================================================================
-        // COLLAPSIBLE SECTION 2: ADD MAC / STALKER PORTAL (Collapsed by default)
+        // COLLAPSIBLE SECTION 3: ADD MAC / STALKER PORTAL (Collapsed by default)
         // =====================================================================
         item(key = "collapse_header_stalker") {
             CollapsibleSourceHeader(
@@ -377,7 +662,10 @@ fun PlaylistsScreen(
                 onToggle = {
                     val next = !stalkerSectionExpanded
                     stalkerSectionExpanded = next
-                    if (next) m3uSectionExpanded = false
+                    if (next) {
+                        autoDetectSectionExpanded = false
+                        m3uSectionExpanded = false
+                    }
                 },
                 testTagName = "collapsible_stalker_header"
             )
@@ -976,6 +1264,225 @@ private fun Modifier.tvFieldDpadNavigation(focusManager: FocusManager): Modifier
             false
         }
     }
+
+@Composable
+private fun AutoDetectPreviewContent(
+    detected: DetectedCredentials,
+    isBusy: Boolean,
+    onFillIntoForm: () -> Unit,
+    onConnectNow: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        when (detected) {
+            is DetectedCredentials.StalkerPortal -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = KidsBlue.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "DETECTED · MAC / STALKER PORTAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KidsBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                DetectedFieldLine("Portal Name", detected.name)
+                DetectedFieldLine("Portal URL", detected.portalUrl)
+                DetectedFieldLine("MAC Address", detected.macAddress)
+                if (detected.serialNumber.isNotBlank()) {
+                    DetectedFieldLine("Serial (SN)", detected.serialNumber)
+                }
+                if (detected.deviceId1.isNotBlank()) {
+                    DetectedFieldLine("Device ID 1", detected.deviceId1)
+                }
+                if (detected.deviceId2.isNotBlank() && detected.deviceId2 != detected.deviceId1) {
+                    DetectedFieldLine("Device ID 2", detected.deviceId2)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onFillIntoForm,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_fill_stalker_button")
+                    ) {
+                        Text("Fill MAC Form", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    Button(
+                        onClick = onConnectNow,
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_connect_stalker_button")
+                    ) {
+                        Text("Connect Portal", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            is DetectedCredentials.M3uLink -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = MatchGreen.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = if (detected.derivedFromXtream) {
+                                "DETECTED · XTREAM → M3U LINK"
+                            } else {
+                                "DETECTED · M3U PLAYLIST LINK"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MatchGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                DetectedFieldLine("Playlist Name", detected.name)
+                DetectedFieldLine("M3U URL", detected.m3uUrl)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onFillIntoForm,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_fill_m3u_button")
+                    ) {
+                        Text("Fill M3U Form", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    Button(
+                        onClick = onConnectNow,
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_connect_m3u_button")
+                    ) {
+                        Text("Load M3U", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            is DetectedCredentials.RawM3u -> {
+                Surface(
+                    color = MatchGreen.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = "DETECTED · RAW #EXTM3U (~${detected.estimatedEntries} entries)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MatchGreen,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                DetectedFieldLine("Playlist Name", detected.name)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onFillIntoForm,
+                        enabled = !isBusy,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_fill_raw_m3u_button")
+                    ) {
+                        Text("Fill Paste M3U", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    Button(
+                        onClick = onConnectNow,
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("auto_detect_import_raw_m3u_button")
+                    ) {
+                        Text("Import M3U", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            is DetectedCredentials.Incomplete -> {
+                Text(
+                    text = detected.hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText
+                )
+                if (!detected.detectedUrl.isNullOrBlank() || !detected.detectedMac.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = onFillIntoForm,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Text("Fill Partial into MAC Portal Form", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetectedFieldLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedText
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = PureWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
 
 @Composable
 private fun fieldColors() = OutlinedTextFieldDefaults.colors(

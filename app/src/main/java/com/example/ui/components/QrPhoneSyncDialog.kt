@@ -380,22 +380,39 @@ private fun QrInstructionsSection(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = synced.name.ifBlank { "Synced Stalker Portal" },
+                        text = synced.name.ifBlank {
+                            if (synced.isM3uLink) "Synced M3U Playlist" else "Synced Stalker Portal"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = PureWhite
                     )
-                    Text(
-                        text = synced.portalUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SilverText,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "MAC: ${synced.macAddress}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MatchGreen
-                    )
+                    if (synced.isM3uLink) {
+                        Text(
+                            text = synced.m3uUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Type: M3U Playlist Link",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MatchGreen
+                        )
+                    } else {
+                        Text(
+                            text = synced.portalUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "MAC: ${synced.macAddress}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MatchGreen
+                        )
+                    }
                 }
             }
         } else {
