@@ -63,6 +63,7 @@ fun BrowseScreen(
     onCardFocused: (MediaItemEntity) -> Unit,
     onSelectCategory: (String?) -> Unit,
     onMediaClick: (MediaItemEntity) -> Unit,
+    onInfoClick: (MediaItemEntity) -> Unit,
     onSeriesClick: (SeriesGroup) -> Unit,
     onPlayClick: (MediaItemEntity) -> Unit,
     onExternalPlayClick: (MediaItemEntity) -> Unit,
@@ -104,7 +105,6 @@ fun BrowseScreen(
         return
     }
 
-    // Live TV Focus Spotlight: smoothly reflects currently focused card on Fire TV / Android TV!
     val defaultHeroItem = remember(filteredItems, filteredSeries, destination, uiState.settings.kidsModeEnabled) {
         val pool = if (destination == AppDestination.SERIES) {
             filteredSeries.map { it.primaryEpisode }
@@ -118,6 +118,15 @@ fun BrowseScreen(
         uiState.focusedSpotlightItem
     } else {
         defaultHeroItem
+    }
+
+    val continueWatchingForTab = remember(uiState.continueWatching, destination) {
+        when (destination) {
+            AppDestination.HOME -> uiState.continueWatching
+            AppDestination.MOVIES -> uiState.continueWatchingMovies
+            AppDestination.SERIES -> uiState.continueWatchingSeries
+            else -> emptyList()
+        }
     }
 
     val groupedLive = remember(filteredItems) {
@@ -184,7 +193,7 @@ fun BrowseScreen(
             }
         }
 
-        // Full-Bleed Netflix Hero Billboard with silky crossfade on TV D-pad focus
+        // Full-Bleed Netflix Hero Billboard
         item(key = "hero_billboard") {
             NetflixHeroBillboard(
                 item = heroItem,
@@ -192,7 +201,7 @@ fun BrowseScreen(
                 isWideScreen = isWideScreen,
                 onPlay = { onPlayClick(heroItem) },
                 onToggleWatchlist = { onToggleWatchlist(heroItem) },
-                onOpenDetails = { onMediaClick(heroItem) },
+                onOpenDetails = { onInfoClick(heroItem) },
                 onLaunchExternal = { onExternalPlayClick(heroItem) }
             )
         }
@@ -246,24 +255,41 @@ fun BrowseScreen(
             }
         }
 
-        // Continue Watching Swimlane
-        if (destination == AppDestination.HOME && uiState.continueWatching.isNotEmpty()) {
-            item(key = "continue_watching_lane") {
+        // Continue Watching Swimlane on Home, Movies, AND Series (direct resume where left off!)
+        if (continueWatchingForTab.isNotEmpty()) {
+            item(key = "continue_watching_lane_${destination.name}") {
+                val laneTitle = when (destination) {
+                    AppDestination.MOVIES -> "Continue Watching Movies"
+                    AppDestination.SERIES -> "Continue Watching Series"
+                    else -> "Continue Watching for ${uiState.settings.profileName}"
+                }
                 Column {
                     NetflixSwimlaneHeader(
-                        title = "Continue Watching for ${uiState.settings.profileName}",
-                        badge = "${uiState.continueWatching.size}"
+                        title = laneTitle,
+                        badge = "RESUME"
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(uiState.continueWatching, key = { "cw_${it.id}" }) { item ->
+                        items(continueWatchingForTab, key = { "cw_${it.id}" }) { item ->
+                            val resumeLabel = buildString {
+                                if (item.contentType == ContentType.SERIES) {
+                                    append("S${item.seasonNumber}:E${item.episodeNumber} · ")
+                                }
+                                val rem = item.formattedRemainingTime()
+                                if (rem.isNotBlank()) {
+                                    append(rem)
+                                } else {
+                                    append("Resume ${item.formattedResumeTime()}")
+                                }
+                            }
                             MediaPosterCard(
                                 item = item,
                                 isLocked = isItemLocked(item),
                                 isWidescreen = true,
                                 showProgress = true,
+                                subtitleOverride = resumeLabel,
                                 onFocused = { onCardFocused(item) },
                                 onClick = { onPlayClick(item) }
                             )
@@ -290,6 +316,7 @@ fun BrowseScreen(
                                 item = item,
                                 isLocked = isItemLocked(item),
                                 isWidescreen = item.contentType == ContentType.LIVE_TV,
+                                showProgress = item.hasResumePosition,
                                 onFocused = { onCardFocused(item) },
                                 onClick = { onMediaClick(item) }
                             )
@@ -299,25 +326,25 @@ fun BrowseScreen(
             }
         }
 
-        // Top 10 Live TV Channels Row
+        // Top 10 Live TV Channels Row — direct play on channel click!
         if ((destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) &&
             uiState.liveItems.isNotEmpty() &&
             uiState.selectedCategoryFilter == null
         ) {
             item(key = "top_10_live") {
                 Column {
-                    NetflixSwimlaneHeader(title = "Top 10 Live Channels Today", badge = "LIVE")
+                    NetflixSwimlaneHeader(title = "Top 10 Live Channels Today", badge = "DIRECT PLAY")
                     Top10LiveRow(
                         items = uiState.liveItems,
                         isItemLocked = isItemLocked,
-                        onItemClick = onMediaClick,
+                        onItemClick = { channel -> onPlayClick(channel) },
                         onItemFocused = onCardFocused
                     )
                 }
             }
         }
 
-        // Live TV Category Swimlanes
+        // Live TV Category Swimlanes — clicking any Live channel card plays it directly!
         if (destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) {
             groupedLive.forEach { (groupName, channels) ->
                 item(key = "live_group_$groupName") {
@@ -336,7 +363,7 @@ fun BrowseScreen(
                                     isLocked = isItemLocked(channel),
                                     isWidescreen = true,
                                     onFocused = { onCardFocused(channel) },
-                                    onClick = { onMediaClick(channel) }
+                                    onClick = { onPlayClick(channel) }
                                 )
                             }
                         }
@@ -345,7 +372,7 @@ fun BrowseScreen(
             }
         }
 
-        // Movies Category Swimlanes
+        // Movies Category Swimlanes (shows progress bar & resume label if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.MOVIES) {
             groupedMovies.forEach { (groupName, movies) ->
                 item(key = "movie_group_$groupName") {
@@ -363,6 +390,12 @@ fun BrowseScreen(
                                     item = movie,
                                     isLocked = isItemLocked(movie),
                                     isWidescreen = false,
+                                    showProgress = movie.hasResumePosition,
+                                    subtitleOverride = if (movie.hasResumePosition) {
+                                        "Resume ${movie.formattedResumeTime()}"
+                                    } else {
+                                        null
+                                    },
                                     onFocused = { onCardFocused(movie) },
                                     onClick = { onMediaClick(movie) }
                                 )
@@ -373,7 +406,7 @@ fun BrowseScreen(
             }
         }
 
-        // Series Category Swimlanes
+        // Series Category Swimlanes (shows resume progress & episode badge if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.SERIES) {
             groupedSeries.forEach { (groupName, shows) ->
                 item(key = "series_group_$groupName") {
@@ -389,13 +422,20 @@ fun BrowseScreen(
                             items(shows, key = { "series_${it.seriesName}" }) { series ->
                                 val seasonCount = series.seasons.size
                                 val epCount = series.episodes.size
+                                val primaryEp = series.primaryEpisode
+                                val subtitle = if (primaryEp.hasResumePosition) {
+                                    "Resume S${primaryEp.seasonNumber}:E${primaryEp.episodeNumber}"
+                                } else {
+                                    "${seasonCount}S · $epCount Eps"
+                                }
                                 MediaPosterCard(
-                                    item = series.primaryEpisode,
+                                    item = primaryEp,
                                     isLocked = isSeriesLocked(series),
                                     isWidescreen = false,
+                                    showProgress = primaryEp.hasResumePosition,
                                     titleOverride = series.seriesName,
-                                    subtitleOverride = "${seasonCount}S · $epCount Eps",
-                                    onFocused = { onCardFocused(series.primaryEpisode) },
+                                    subtitleOverride = subtitle,
+                                    onFocused = { onCardFocused(primaryEp) },
                                     onClick = { onSeriesClick(series) }
                                 )
                             }

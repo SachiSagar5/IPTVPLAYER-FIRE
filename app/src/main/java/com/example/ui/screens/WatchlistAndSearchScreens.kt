@@ -200,6 +200,7 @@ fun MyListScreen(
                             item = item,
                             isLocked = isItemLocked(item),
                             isWidescreen = false,
+                            showProgress = item.hasResumePosition,
                             cardWidth = 170.dp,
                             onClick = { onMediaClick(item) },
                             modifier = Modifier.fillMaxWidth()

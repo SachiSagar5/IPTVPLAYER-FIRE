@@ -168,6 +168,9 @@ fun VideoPlayerScreen(
 
         val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
             setUserAgent(item.userAgent.ifBlank { "StreamFlixIPTV/1.0 (Android TV; ExoPlayer)" })
+            if (item.extraHeaders.isNotBlank()) {
+                setDefaultRequestProperties(mapOf("Cookie" to item.extraHeaders))
+            }
         }
 
         ExoPlayer.Builder(context)
@@ -176,7 +179,7 @@ fun VideoPlayerScreen(
             .apply {
                 val mediaItem = MediaItem.fromUri(item.streamUrl)
                 setMediaItem(mediaItem)
-                if (item.contentType != ContentType.LIVE_TV && item.lastPositionMs > 3000L) {
+                if (item.contentType != ContentType.LIVE_TV && item.lastPositionMs > 1000L) {
                     seekTo(item.lastPositionMs)
                 }
                 playWhenReady = true
@@ -198,6 +201,8 @@ fun VideoPlayerScreen(
             showChannelZapBanner = true
             delay(3200L)
             showChannelZapBanner = false
+        } else if (item.lastPositionMs > 1000L) {
+            showToast("Resuming from ${item.formattedResumeTime()}")
         }
     }
 
@@ -245,6 +250,11 @@ fun VideoPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing && item.contentType != ContentType.LIVE_TV) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                    if (pos > 0L) onSaveProgress(item.id, pos, dur)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -270,7 +280,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Periodic progress polling & autosave
+    // Periodic progress polling & autosave every 3 seconds
     LaunchedEffect(exoPlayer) {
         var ticks = 0
         while (true) {
@@ -280,7 +290,7 @@ fun VideoPlayerScreen(
                 if (d > 0L) durationMs = d
             }
             ticks++
-            if (ticks % 10 == 0 && exoPlayer.isPlaying) {
+            if (ticks % 6 == 0 && exoPlayer.isPlaying && currentPositionMs > 1000L) {
                 onSaveProgress(item.id, currentPositionMs, durationMs)
             }
             delay(500L)
@@ -1148,6 +1158,7 @@ fun VideoPlayerScreen(
                                     exoPlayer.seekTo(targetMs)
                                     currentPositionMs = targetMs
                                     isDraggingSlider = false
+                                    onSaveProgress(item.id, targetMs, durationMs)
                                     hudInteractionTick++
                                 },
                                 colors = SliderDefaults.colors(

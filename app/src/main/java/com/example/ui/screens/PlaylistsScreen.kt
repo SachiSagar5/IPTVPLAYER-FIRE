@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FolderOpen
@@ -79,7 +80,14 @@ private enum class SourceImportTab(val label: String) {
 fun PlaylistsScreen(
     uiState: StreamFlixUiState,
     onImportUrl: (name: String, url: String) -> Unit,
-    onImportStalkerPortal: (name: String, portalUrl: String, macAddress: String) -> Unit,
+    onImportStalkerPortal: (
+        name: String,
+        portalUrl: String,
+        macAddress: String,
+        serialNumber: String,
+        deviceId1: String,
+        deviceId2: String
+    ) -> Unit,
     onImportRawText: (name: String, rawText: String) -> Unit,
     onImportFileUri: (Uri) -> Unit,
     onLoadStarterCatalog: () -> Unit,
@@ -93,6 +101,9 @@ fun PlaylistsScreen(
     var m3uUrl by remember { mutableStateOf("") }
     var stalkerPortalUrl by remember { mutableStateOf("") }
     var stalkerMacAddress by remember { mutableStateOf("00:1A:79:") }
+    var stalkerSerialNumber by remember { mutableStateOf("") }
+    var stalkerDeviceId1 by remember { mutableStateOf("") }
+    var stalkerDeviceId2 by remember { mutableStateOf("") }
     var rawM3uText by remember { mutableStateOf("") }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
@@ -116,7 +127,7 @@ fun PlaylistsScreen(
                     color = PureWhite
                 )
                 Text(
-                    text = "Connect M3U/M3U8 playlists or Stalker / Ministra MAG portals (URL + MAC). Live TV, Movies, and Series organize automatically.",
+                    text = "Connect M3U/M3U8 links or Stalker / Ministra MAG portals (URL, MAC, Serial Number & Device IDs). Live TV, Movies, and Series organize automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverText
                 )
@@ -162,7 +173,7 @@ fun PlaylistsScreen(
             }
         }
 
-        // Import Form Card (smoothly animates between M3U URL, Stalker Portal, and Raw M3U)
+        // Import Form Card
         item {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -282,7 +293,7 @@ fun PlaylistsScreen(
                                             color = PureWhite
                                         )
                                         Text(
-                                            text = "Supports MAG250 handshake, Live TV, VOD Movies, Series, and live create_link token refresh.",
+                                            text = "Full MAG250 handshake with optional Serial Number & Device IDs 1/2 (leave blank to auto-derive from MAC).",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SilverText
                                         )
@@ -305,7 +316,7 @@ fun PlaylistsScreen(
                                     value = stalkerPortalUrl,
                                     onValueChange = { stalkerPortalUrl = it },
                                     label = { Text("Stalker Portal URL") },
-                                    placeholder = { Text("http://portal.example.com:8080/c/", color = MutedText) },
+                                    placeholder = { Text("http://portal.example.com/stalker_portal/server/load.php", color = MutedText) },
                                     singleLine = true,
                                     colors = fieldColors(),
                                     modifier = Modifier
@@ -322,7 +333,7 @@ fun PlaylistsScreen(
                                         value = stalkerMacAddress,
                                         onValueChange = { stalkerMacAddress = it.uppercase() },
                                         label = { Text("MAG MAC Address") },
-                                        placeholder = { Text("00:1A:79:12:34:56", color = MutedText) },
+                                        placeholder = { Text("00:1A:79:XX:XX:XX", color = MutedText) },
                                         singleLine = true,
                                         colors = fieldColors(),
                                         modifier = Modifier
@@ -349,9 +360,76 @@ fun PlaylistsScreen(
                                     }
                                 }
 
+                                OutlinedTextField(
+                                    value = stalkerSerialNumber,
+                                    onValueChange = { stalkerSerialNumber = it.uppercase() },
+                                    label = { Text("Serial Number / SN (Optional)") },
+                                    placeholder = { Text("e.g., 3CD783AD56872 (auto-derived if empty)", color = MutedText) },
+                                    singleLine = true,
+                                    colors = fieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stalker_serial_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = stalkerDeviceId1,
+                                    onValueChange = { stalkerDeviceId1 = it.uppercase() },
+                                    label = { Text("Device ID 1 (Optional)") },
+                                    placeholder = { Text("64-char hex Device ID 1", color = MutedText) },
+                                    singleLine = true,
+                                    colors = fieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stalker_device_id1_input")
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = stalkerDeviceId2,
+                                        onValueChange = { stalkerDeviceId2 = it.uppercase() },
+                                        label = { Text("Device ID 2 (Optional — defaults to ID 1)") },
+                                        placeholder = { Text("64-char hex Device ID 2", color = MutedText) },
+                                        singleLine = true,
+                                        colors = fieldColors(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("stalker_device_id2_input")
+                                    )
+
+                                    if (stalkerDeviceId1.isNotBlank() && stalkerDeviceId2 != stalkerDeviceId1) {
+                                        OutlinedButton(
+                                            onClick = { stalkerDeviceId2 = stalkerDeviceId1 },
+                                            border = BorderStroke(1.dp, SubtleBorder),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.height(54.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy Device ID 1 to Device ID 2",
+                                                tint = PureWhite,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Same", color = PureWhite)
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     onClick = {
-                                        onImportStalkerPortal(playlistName, stalkerPortalUrl, stalkerMacAddress)
+                                        onImportStalkerPortal(
+                                            playlistName,
+                                            stalkerPortalUrl,
+                                            stalkerMacAddress,
+                                            stalkerSerialNumber,
+                                            stalkerDeviceId1,
+                                            stalkerDeviceId2
+                                        )
                                         playlistName = ""
                                     },
                                     enabled = !uiState.isImportingPlaylist &&
@@ -490,7 +568,11 @@ fun PlaylistsScreen(
                         )
                         Text(
                             text = if (isStalker) {
-                                "${playlist.sourceUrl} · MAC ${playlist.macAddress}"
+                                buildString {
+                                    append("MAC ${playlist.macAddress}")
+                                    if (playlist.serialNumber.isNotBlank()) append(" · SN ${playlist.serialNumber}")
+                                    append(" · ${playlist.sourceUrl}")
+                                }
                             } else {
                                 playlist.sourceUrl
                             },

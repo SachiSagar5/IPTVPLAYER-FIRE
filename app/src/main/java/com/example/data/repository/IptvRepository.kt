@@ -10,8 +10,10 @@ import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
+import com.example.data.model.SeriesGroup
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
+import com.example.data.stalker.StalkerCredentials
 import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -104,7 +106,10 @@ class IptvRepository(
     suspend fun importStalkerPortal(
         name: String,
         portalUrl: String,
-        rawMacAddress: String
+        rawMacAddress: String,
+        serialNumber: String = "",
+        deviceId1: String = "",
+        deviceId2: String = ""
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = portalUrl.trim()
@@ -112,6 +117,10 @@ class IptvRepository(
             require(StalkerPortalClient.isValidMac(normalizedMac)) {
                 "Please enter a valid MAC address (e.g., 00:1A:79:12:34:56)."
             }
+
+            val cleanSn = serialNumber.trim()
+            val cleanDev1 = deviceId1.trim()
+            val cleanDev2 = deviceId2.trim().ifBlank { cleanDev1 }
 
             val displayName = name.trim().ifEmpty {
                 val host = Uri.parse(cleanUrl).host?.removePrefix("www.") ?: "Stalker Portal"
@@ -124,23 +133,61 @@ class IptvRepository(
                     sourceUrl = cleanUrl,
                     sourceType = PlaylistSourceType.STALKER_PORTAL,
                     macAddress = normalizedMac,
+                    serialNumber = cleanSn,
+                    deviceId1 = cleanDev1,
+                    deviceId2 = cleanDev2,
                     isBuiltIn = false,
                     isActive = true
                 )
             )
 
             try {
-                val syncResult = stalkerClient.syncCatalog(
+                val creds = StalkerCredentials(
                     portalUrl = cleanUrl,
                     macAddress = normalizedMac,
-                    playlistId = playlistId
+                    serialNumber = cleanSn,
+                    deviceId1 = cleanDev1,
+                    deviceId2 = cleanDev2
                 )
+                val syncResult = stalkerClient.syncCatalog(creds, playlistId)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
                 syncResult.items.size
             } catch (e: Throwable) {
                 dao.deletePlaylist(playlistId)
                 throw e
+            }
+        }
+    }
+
+    suspend fun loadStalkerSeriesEpisodes(series: SeriesGroup): Result<Int> = withContext(Dispatchers.IO) {
+        if (series.stalkerSeriesId.isBlank() || series.playlistId == 0L) {
+            return@withContext Result.success(series.episodes.size)
+        }
+        runCatching {
+            val playlist = dao.getPlaylistById(series.playlistId)
+                ?: return@runCatching series.episodes.size
+            if (playlist.sourceType != PlaylistSourceType.STALKER_PORTAL) {
+                return@runCatching series.episodes.size
+            }
+            val creds = playlist.toStalkerCredentials()
+            val fetched = stalkerClient.fetchSeriesEpisodes(
+                creds = creds,
+                playlistId = playlist.id,
+                seriesName = series.seriesName,
+                seriesId = series.stalkerSeriesId,
+                groupTitle = series.groupTitle,
+                posterUrl = series.posterUrl,
+                year = series.year,
+                ratingLabel = series.ratingLabel,
+                description = series.description,
+                isAdult = series.isAdult
+            )
+            if (fetched.isNotEmpty()) {
+                dao.replaceSeriesEpisodesPreservingProgress(playlist.id, series.seriesName, fetched)
+                fetched.size
+            } else {
+                series.episodes.size
             }
         }
     }
@@ -156,15 +203,12 @@ class IptvRepository(
                 if (playlist.sourceType != PlaylistSourceType.STALKER_PORTAL) {
                     return@runCatching item
                 }
-                val resolvedUrl = stalkerClient.resolvePlayableStreamUrl(
-                    portalUrl = playlist.sourceUrl,
-                    macAddress = playlist.macAddress,
-                    knownEndpoint = playlist.portalEndpoint,
-                    stalkerType = item.stalkerType,
-                    cmd = item.stalkerCmd
+                val (resolvedUrl, cookieHeader) = stalkerClient.resolvePlayableStreamUrl(
+                    creds = playlist.toStalkerCredentials(),
+                    item = item
                 )
                 if (resolvedUrl.isNotBlank()) {
-                    item.copy(streamUrl = resolvedUrl)
+                    item.copy(streamUrl = resolvedUrl, extraHeaders = cookieHeader)
                 } else {
                     item
                 }
@@ -231,12 +275,7 @@ class IptvRepository(
                 ?: throw IllegalStateException("Playlist not found.")
 
             if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL) {
-                val syncResult = stalkerClient.syncCatalog(
-                    portalUrl = playlist.sourceUrl,
-                    macAddress = playlist.macAddress,
-                    playlistId = playlistId,
-                    knownEndpoint = playlist.portalEndpoint
-                )
+                val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
                 return@runCatching syncResult.items.size
@@ -277,9 +316,11 @@ class IptvRepository(
     }
 
     suspend fun updatePlaybackProgress(itemId: Long, positionMs: Long, durationMs: Long) = withContext(Dispatchers.IO) {
+        // If watched >= 95% of a VOD title (> 60s), mark finished by clearing resume position
+        val finished = durationMs > 60_000L && positionMs >= (durationMs * 0.95).toLong()
         dao.updatePlaybackProgress(
             itemId = itemId,
-            positionMs = positionMs.coerceAtLeast(0L),
+            positionMs = if (finished) 0L else positionMs.coerceAtLeast(0L),
             durationMs = durationMs.coerceAtLeast(0L),
             watchedAt = System.currentTimeMillis()
         )
@@ -298,6 +339,15 @@ class IptvRepository(
     suspend fun setPreferredExternalPackage(pkg: String) = settingsStore.setPreferredExternalPackage(pkg)
     suspend fun setProfileName(name: String) = settingsStore.setProfileName(name)
     fun verifyPin(rawPin: String, storedHash: String): Boolean = settingsStore.verifyPin(rawPin, storedHash)
+
+    private fun PlaylistEntity.toStalkerCredentials() = StalkerCredentials(
+        portalUrl = sourceUrl,
+        macAddress = macAddress,
+        serialNumber = serialNumber,
+        deviceId1 = deviceId1,
+        deviceId2 = deviceId2,
+        knownEndpoint = portalEndpoint
+    )
 
     private fun downloadM3u(url: String): String {
         val request = Request.Builder()

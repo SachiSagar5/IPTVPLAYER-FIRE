@@ -27,8 +27,10 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -74,12 +76,24 @@ fun MediaDetailScreen(
     relatedItems: List<MediaItemEntity>,
     isItemLocked: (MediaItemEntity) -> Boolean,
     onPlay: (MediaItemEntity) -> Unit,
+    onPlayFromStart: (MediaItemEntity) -> Unit,
     onExternalPlay: (MediaItemEntity) -> Unit,
     onToggleWatchlist: (MediaItemEntity) -> Unit,
     onSelectRelated: (MediaItemEntity) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val hasResume = item.hasResumePosition
+    val resumeMeta = remember(item.lastPositionMs, item.durationMs) {
+        if (!hasResume) {
+            null
+        } else {
+            val watched = "${item.formattedResumeTime()} watched"
+            val left = item.formattedRemainingTime()
+            if (left.isNotBlank()) "$watched · $left" else watched
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -101,8 +115,15 @@ fun MediaDetailScreen(
                     groupTitle = item.groupTitle,
                     description = item.description,
                     isInWatchlist = item.isInWatchlist,
-                    playButtonText = if (item.lastPositionMs > 0L) "Resume Playing" else "Play Now",
+                    playButtonText = if (hasResume) "Resume · ${item.formattedResumeTime()}" else "Play Now",
+                    resumeProgressFraction = if (hasResume) item.progressFraction else 0f,
+                    resumeSummaryText = resumeMeta,
                     onPlay = { onPlay(item) },
+                    onStartOver = if (hasResume) {
+                        { onPlayFromStart(item) }
+                    } else {
+                        null
+                    },
                     onExternalPlay = { onExternalPlay(item) },
                     onToggleWatchlist = { onToggleWatchlist(item) },
                     onBack = onBack
@@ -119,7 +140,7 @@ fun MediaDetailScreen(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(relatedItems.take(12), key = { "rel_${it.id}" }) { rel ->
@@ -127,6 +148,7 @@ fun MediaDetailScreen(
                                     item = rel,
                                     isLocked = isItemLocked(rel),
                                     isWidescreen = rel.contentType == ContentType.LIVE_TV,
+                                    showProgress = rel.hasResumePosition,
                                     onClick = { onSelectRelated(rel) }
                                 )
                             }
@@ -141,7 +163,9 @@ fun MediaDetailScreen(
 @Composable
 fun SeriesDetailScreen(
     series: SeriesGroup,
+    isLoadingEpisodes: Boolean,
     onPlayEpisode: (MediaItemEntity) -> Unit,
+    onPlayEpisodeFromStart: (MediaItemEntity) -> Unit,
     onExternalPlayEpisode: (MediaItemEntity) -> Unit,
     onToggleWatchlist: (SeriesGroup) -> Unit,
     onBack: () -> Unit
@@ -150,11 +174,24 @@ fun SeriesDetailScreen(
 
     val seasonsMap = remember(series) { series.seasons }
     val seasonNumbers = remember(seasonsMap) { seasonsMap.keys.toList() }
-    var selectedSeason by remember(series.seriesName) {
-        mutableIntStateOf(seasonNumbers.firstOrNull() ?: 1)
+    val primaryEp = series.primaryEpisode
+    var selectedSeason by remember(series.seriesName, primaryEp.seasonNumber) {
+        mutableIntStateOf(
+            if (primaryEp.seasonNumber in seasonNumbers) primaryEp.seasonNumber
+            else seasonNumbers.firstOrNull() ?: 1
+        )
     }
     val episodesInSeason = seasonsMap[selectedSeason] ?: series.episodes
-    val primaryEp = series.primaryEpisode
+    val hasResume = primaryEp.hasResumePosition
+    val resumeMeta = remember(primaryEp.id, primaryEp.lastPositionMs, primaryEp.durationMs) {
+        if (!hasResume) {
+            null
+        } else {
+            val base = "S${primaryEp.seasonNumber}:E${primaryEp.episodeNumber} · ${primaryEp.formattedResumeTime()} watched"
+            val rem = primaryEp.formattedRemainingTime()
+            if (rem.isNotBlank()) "$base · $rem" else base
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -176,8 +213,19 @@ fun SeriesDetailScreen(
                     groupTitle = "${series.groupTitle} · ${seasonNumbers.size} Season${if (seasonNumbers.size == 1) "" else "s"}",
                     description = series.description,
                     isInWatchlist = series.isInWatchlist,
-                    playButtonText = "Play S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}",
+                    playButtonText = if (hasResume) {
+                        "Resume S${primaryEp.seasonNumber} E${primaryEp.episodeNumber} · ${primaryEp.formattedResumeTime()}"
+                    } else {
+                        "Play S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
+                    },
+                    resumeProgressFraction = if (hasResume) primaryEp.progressFraction else 0f,
+                    resumeSummaryText = resumeMeta,
                     onPlay = { onPlayEpisode(primaryEp) },
+                    onStartOver = if (hasResume) {
+                        { onPlayEpisodeFromStart(primaryEp) }
+                    } else {
+                        null
+                    },
                     onExternalPlay = { onExternalPlayEpisode(primaryEp) },
                     onToggleWatchlist = { onToggleWatchlist(series) },
                     onBack = onBack
@@ -187,11 +235,28 @@ fun SeriesDetailScreen(
             // Season Selector Pills
             item {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text(
-                        text = "Episodes",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = PureWhite
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Episodes",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = PureWhite
+                        )
+                        if (isLoadingEpisodes) {
+                            CircularProgressIndicator(
+                                color = NetflixCrimson,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Syncing Stalker seasons…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(seasonNumbers) { seasonNum ->
@@ -223,7 +288,10 @@ fun SeriesDetailScreen(
                     onClick = { onPlayEpisode(episode) },
                     shape = RoundedCornerShape(10.dp),
                     color = CharcoalSurface,
-                    border = BorderStroke(1.dp, SubtleBorder),
+                    border = BorderStroke(
+                        1.dp,
+                        if (episode.hasResumePosition) NetflixCrimson.copy(alpha = 0.65f) else SubtleBorder
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 6.dp)
@@ -266,13 +334,13 @@ fun SeriesDetailScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .fillMaxWidth()
-                                            .height(3.dp)
+                                            .height(3.5.dp)
                                             .background(PureWhite.copy(alpha = 0.25f))
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth(episode.progressFraction)
-                                                .height(3.dp)
+                                                .height(3.5.dp)
                                                 .background(NetflixCrimson)
                                         )
                                     }
@@ -288,11 +356,29 @@ fun SeriesDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "S${episode.seasonNumber} · E${episode.episodeNumber} · ${episode.ratingLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SilverText
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "S${episode.seasonNumber} · E${episode.episodeNumber}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SilverText
+                                    )
+                                    if (episode.hasResumePosition) {
+                                        Surface(
+                                            color = NetflixCrimson.copy(alpha = 0.20f),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Resume ${episode.formattedResumeTime()}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NetflixCrimson,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             IconButton(onClick = { onExternalPlayEpisode(episode) }) {
@@ -333,7 +419,10 @@ private fun DetailHeaderBanner(
     description: String,
     isInWatchlist: Boolean,
     playButtonText: String,
+    resumeProgressFraction: Float,
+    resumeSummaryText: String?,
     onPlay: () -> Unit,
+    onStartOver: (() -> Unit)?,
     onExternalPlay: () -> Unit,
     onToggleWatchlist: () -> Unit,
     onBack: () -> Unit
@@ -425,7 +514,32 @@ private fun DetailHeaderBanner(
                 )
             }
 
-            // Full-width crisp White Netflix Play Button
+            // Netflix Resume Progress Indicator when partially watched
+            if (!resumeSummaryText.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(HighCardSurface)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(resumeProgressFraction.coerceIn(0.03f, 1f))
+                                .height(4.dp)
+                                .background(NetflixCrimson)
+                        )
+                    }
+                    Text(
+                        text = resumeSummaryText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverText
+                    )
+                }
+            }
+
+            // Full-width crisp White Netflix Play / Resume Button
             Button(
                 onClick = onPlay,
                 colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = ObsidianBlack),
@@ -438,6 +552,28 @@ private fun DetailHeaderBanner(
                 Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(text = playButtonText, style = MaterialTheme.typography.labelLarge)
+            }
+
+            // Start Over Button when a resume position exists
+            if (onStartOver != null) {
+                OutlinedButton(
+                    onClick = onStartOver,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("detail_start_over_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Replay,
+                        contentDescription = null,
+                        tint = PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Start From Beginning", color = PureWhite, style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             // Secondary Row: External Player & My List

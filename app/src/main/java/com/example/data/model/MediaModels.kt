@@ -29,6 +29,9 @@ data class PlaylistEntity(
     val sourceUrl: String,
     val sourceType: PlaylistSourceType = PlaylistSourceType.M3U,
     val macAddress: String = "",
+    val serialNumber: String = "",
+    val deviceId1: String = "",
+    val deviceId2: String = "",
     val portalEndpoint: String = "",
     val isBuiltIn: Boolean = false,
     val itemCount: Int = 0,
@@ -77,6 +80,10 @@ data class MediaItemEntity(
     val userAgent: String = "",
     val stalkerCmd: String = "",
     val stalkerType: String = "",
+    val stalkerMovieId: String = "",
+    val stalkerSeasonId: String = "",
+    val stalkerSeriesParam: String = "",
+    val extraHeaders: String = "",
     val addedAt: Long = System.currentTimeMillis()
 ) {
     val progressFraction: Float
@@ -86,8 +93,36 @@ data class MediaItemEntity(
             0f
         }
 
+    val hasResumePosition: Boolean
+        get() = contentType != ContentType.LIVE_TV && lastPositionMs > 1000L
+
     val isStalkerDynamicLink: Boolean
-        get() = stalkerCmd.isNotBlank() && stalkerType.isNotBlank()
+        get() = stalkerType.isNotBlank() && (stalkerCmd.isNotBlank() || stalkerMovieId.isNotBlank())
+
+    fun formattedResumeTime(): String = formatTimeCompact(lastPositionMs)
+
+    fun formattedRemainingTime(): String {
+        val remaining = (durationMs - lastPositionMs).coerceAtLeast(0L)
+        if (remaining <= 0L) return ""
+        val mins = (remaining / 60_000L).coerceAtLeast(1L)
+        return if (mins >= 60L) {
+            "${mins / 60L}h ${mins % 60L}m left"
+        } else {
+            "${mins}m left"
+        }
+    }
+}
+
+fun formatTimeCompact(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        "%d:%02d:%02d".format(hrs, mins, secs)
+    } else {
+        "%02d:%02d".format(mins, secs)
+    }
 }
 
 data class SeriesGroup(
@@ -99,6 +134,8 @@ data class SeriesGroup(
     val description: String,
     val isAdult: Boolean,
     val isInWatchlist: Boolean,
+    val playlistId: Long = 0L,
+    val stalkerSeriesId: String = "",
     val episodes: List<MediaItemEntity>
 ) {
     val seasons: Map<Int, List<MediaItemEntity>>
@@ -111,6 +148,9 @@ data class SeriesGroup(
             ?.takeIf { it.lastWatchedAt > 0L }
             ?: episodes.minWithOrNull(compareBy<MediaItemEntity> { it.seasonNumber }.thenBy { it.episodeNumber })
             ?: episodes.first()
+
+    val hasResumeProgress: Boolean
+        get() = episodes.any { it.hasResumePosition }
 }
 
 data class ExternalPlayerInfo(

@@ -83,9 +83,9 @@ interface StreamFlixDao {
         """
         SELECT m.* FROM media_items m
         INNER JOIN playlists p ON m.playlistId = p.id
-        WHERE p.isActive = 1 AND m.lastWatchedAt > 0
+        WHERE p.isActive = 1 AND m.lastWatchedAt > 0 AND (m.contentType != 'LIVE_TV' AND m.lastPositionMs > 1000)
         ORDER BY m.lastWatchedAt DESC
-        LIMIT 20
+        LIMIT 24
         """
     )
     fun observeContinueWatching(): Flow<List<MediaItemEntity>>
@@ -106,6 +106,12 @@ interface StreamFlixDao {
     @Query("DELETE FROM media_items WHERE playlistId = :playlistId")
     suspend fun deleteMediaItemsByPlaylist(playlistId: Long)
 
+    @Query("DELETE FROM media_items WHERE playlistId = :playlistId AND seriesName = :seriesName AND contentType = 'SERIES'")
+    suspend fun deleteSeriesEpisodes(playlistId: Long, seriesName: String)
+
+    @Query("SELECT * FROM media_items WHERE playlistId = :playlistId AND seriesName = :seriesName AND contentType = 'SERIES'")
+    suspend fun getSeriesEpisodes(playlistId: Long, seriesName: String): List<MediaItemEntity>
+
     @Query("SELECT streamUrl FROM media_items WHERE playlistId = :playlistId AND isInWatchlist = 1")
     suspend fun getWatchlistedUrlsForPlaylist(playlistId: Long): List<String>
 
@@ -120,6 +126,28 @@ interface StreamFlixDao {
             insertMediaItems(chunk)
         }
         updatePlaylistMeta(playlistId, merged.size, System.currentTimeMillis())
+    }
+
+    @Transaction
+    suspend fun replaceSeriesEpisodesPreservingProgress(
+        playlistId: Long,
+        seriesName: String,
+        newEpisodes: List<MediaItemEntity>
+    ) {
+        val existing = getSeriesEpisodes(playlistId, seriesName)
+        val wasWatchlisted = existing.any { it.isInWatchlist }
+        val progressBySeasonEp = existing.associateBy { it.seasonNumber to it.episodeNumber }
+        deleteSeriesEpisodes(playlistId, seriesName)
+        val merged = newEpisodes.map { ep ->
+            val old = progressBySeasonEp[ep.seasonNumber to ep.episodeNumber]
+            ep.copy(
+                isInWatchlist = wasWatchlisted,
+                lastPositionMs = old?.lastPositionMs ?: ep.lastPositionMs,
+                durationMs = old?.durationMs ?: ep.durationMs,
+                lastWatchedAt = old?.lastWatchedAt ?: ep.lastWatchedAt
+            )
+        }
+        insertMediaItems(merged)
     }
 
     @Query("UPDATE media_items SET isInWatchlist = :inWatchlist WHERE id = :itemId")
@@ -148,7 +176,7 @@ interface StreamFlixDao {
 
 @Database(
     entities = [PlaylistEntity::class, MediaItemEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(ContentTypeConverters::class)

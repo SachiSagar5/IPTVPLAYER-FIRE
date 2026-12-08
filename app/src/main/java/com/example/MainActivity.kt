@@ -316,6 +316,7 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onCardFocused = viewModel::onCardFocusedForSpotlight,
                                     onSelectCategory = viewModel::selectCategoryFilter,
                                     onMediaClick = viewModel::onMediaCardClicked,
+                                    onInfoClick = viewModel::openMediaInfo,
                                     onSeriesClick = viewModel::onSeriesClicked,
                                     onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
                                     onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
@@ -400,7 +401,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                     item = detailItem,
                     relatedItems = related,
                     isItemLocked = { viewModel.isItemLocked(it, uiState) },
-                    onPlay = { viewModel.requestPlay(it, forceExternal = false) },
+                    onPlay = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
+                    onPlayFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlay = { viewModel.openExternalPlayerChooser(it) },
                     onToggleWatchlist = viewModel::toggleWatchlist,
                     onSelectRelated = viewModel::onMediaCardClicked,
@@ -418,7 +420,9 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
             uiState.selectedSeriesDetail?.let { series ->
                 SeriesDetailScreen(
                     series = series,
-                    onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false) },
+                    isLoadingEpisodes = uiState.isLoadingSeriesEpisodes,
+                    onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
+                    onPlayEpisodeFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
                     onToggleWatchlist = viewModel::toggleSeriesWatchlist,
                     onBack = viewModel::closeDetail
