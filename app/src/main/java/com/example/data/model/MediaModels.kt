@@ -161,6 +161,20 @@ data class ExternalPlayerInfo(
     val isInstalled: Boolean = false
 )
 
+data class UserProfile(
+    val id: String,
+    val name: String,
+    val avatarIndex: Int = 0,
+    val isKids: Boolean = false
+)
+
+fun defaultUserProfiles(): List<UserProfile> = listOf(
+    UserProfile(id = "main", name = "Main Profile", avatarIndex = 0, isKids = false),
+    UserProfile(id = "family", name = "Family", avatarIndex = 1, isKids = false),
+    UserProfile(id = "cinema", name = "Cinema", avatarIndex = 2, isKids = false),
+    UserProfile(id = "kids", name = "Kids", avatarIndex = 3, isKids = true)
+)
+
 data class AppSettings(
     val parentalEnabled: Boolean = false,
     val parentalPinHash: String = "",
@@ -168,7 +182,13 @@ data class AppSettings(
     val lockedGroups: Set<String> = emptySet(),
     val playerMode: PlayerMode = PlayerMode.BUILT_IN,
     val preferredExternalPackage: String = "",
-    val profileName: String = "Main Profile"
+    val profileName: String = "Main Profile",
+    val activeProfileId: String = "main",
+    val profiles: List<UserProfile> = defaultUserProfiles()
 ) {
     val hasPinConfigured: Boolean get() = parentalPinHash.isNotEmpty()
+    val activeProfile: UserProfile
+        get() = profiles.firstOrNull { it.id == activeProfileId }
+            ?: profiles.firstOrNull()
+            ?: defaultUserProfiles().first()
 }

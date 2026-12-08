@@ -13,6 +13,7 @@ import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.SeriesGroup
+import com.example.data.model.UserProfile
 import com.example.data.repository.IptvRepository
 import com.example.player.ExternalPlayerLauncher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,7 @@ sealed interface PinAction {
     data object DisableParental : PinAction
     data object ToggleKidsMode : PinAction
     data class ToggleLockGroup(val group: String) : PinAction
+    data class SelectProfile(val profile: UserProfile) : PinAction
 }
 
 data class PinPromptState(
@@ -81,6 +83,8 @@ data class StreamFlixUiState(
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
     val isResolvingStream: Boolean = false,
+    val showProfilePicker: Boolean = true,
+    val hasCompletedInitialProfilePick: Boolean = false,
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 ) {
@@ -106,6 +110,8 @@ private data class LocalInteractionState(
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
     val isResolvingStream: Boolean = false,
+    val showProfilePicker: Boolean = true,
+    val hasCompletedInitialProfilePick: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -174,6 +180,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             pinPrompt = local.pinPrompt,
             isImportingPlaylist = local.isImportingPlaylist,
             isResolvingStream = local.isResolvingStream,
+            showProfilePicker = local.showProfilePicker,
+            hasCompletedInitialProfilePick = local.hasCompletedInitialProfilePick,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -218,6 +226,11 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 true
             }
 
+            current.showProfilePicker && current.hasCompletedInitialProfilePick -> {
+                localState.update { it.copy(showProfilePicker = false) }
+                true
+            }
+
             current.externalChooserItem != null -> {
                 dismissExternalChooser()
                 true
@@ -239,6 +252,75 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             else -> false
+        }
+    }
+
+    // --- Netflix "Who's Watching?" Profile Selection & Management ---
+
+    fun openProfilePicker() {
+        localState.update {
+            it.copy(
+                showProfilePicker = true,
+                selectedDetailItemId = null,
+                selectedSeriesName = null,
+                activePlayerItem = null
+            )
+        }
+    }
+
+    fun selectProfile(profile: UserProfile) {
+        val current = uiState.value
+        val settings = current.settings
+        // Require PIN when exiting Kids Mode to an adult profile if a PIN is configured
+        if (!profile.isKids && settings.kidsModeEnabled && settings.hasPinConfigured && !current.isParentalSessionUnlocked) {
+            promptPinFor(
+                title = "Switch to ${profile.name}",
+                subtitle = "Enter your 4-digit PIN to exit Kids mode and switch profiles.",
+                action = PinAction.SelectProfile(profile)
+            )
+            return
+        }
+        applyProfileSelection(profile)
+    }
+
+    private fun applyProfileSelection(profile: UserProfile) {
+        viewModelScope.launch {
+            repository.selectProfile(profile)
+            localState.update {
+                it.copy(
+                    showProfilePicker = false,
+                    hasCompletedInitialProfilePick = true,
+                    currentDestination = AppDestination.HOME,
+                    selectedCategoryFilter = null,
+                    isParentalSessionUnlocked = if (profile.isKids) false else it.isParentalSessionUnlocked,
+                    statusMessage = if (profile.isKids) {
+                        "Watching as ${profile.name} (Kids Safe Mode active)"
+                    } else {
+                        "Watching as ${profile.name}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun addProfile(name: String, avatarIndex: Int, isKids: Boolean) {
+        viewModelScope.launch {
+            val created = repository.addProfile(name, avatarIndex, isKids)
+            localState.update { it.copy(statusMessage = "Profile \"${created.name}\" created.") }
+        }
+    }
+
+    fun updateProfile(profile: UserProfile) {
+        viewModelScope.launch {
+            repository.updateProfile(profile)
+            localState.update { it.copy(statusMessage = "Profile \"${profile.name}\" updated.") }
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        viewModelScope.launch {
+            repository.deleteProfile(profileId)
+            localState.update { it.copy(statusMessage = "Profile removed.") }
         }
     }
 
@@ -898,6 +980,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             is PinAction.ToggleLockGroup -> viewModelScope.launch {
                 repository.toggleGroupLocked(action.group)
             }
+
+            is PinAction.SelectProfile -> applyProfileSelection(action.profile)
 
             null -> Unit
         }

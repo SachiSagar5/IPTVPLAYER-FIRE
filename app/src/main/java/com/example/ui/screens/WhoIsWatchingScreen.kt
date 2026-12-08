@@ -1,0 +1,706 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.UserProfile
+import com.example.ui.components.StreamFlixWordmark
+import com.example.ui.components.netflixTvFocusable
+import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.MutedText
+import com.example.ui.theme.NetflixCrimson
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SilverText
+import com.example.ui.theme.SubtleBorder
+
+private data class AvatarPalette(
+    val start: Color,
+    val end: Color,
+    val label: String
+)
+
+private val profilePalettes = listOf(
+    AvatarPalette(Color(0xFFE50914), Color(0xFF8C060D), "Crimson"),
+    AvatarPalette(Color(0xFF0071EB), Color(0xFF003B8E), "Cobalt"),
+    AvatarPalette(Color(0xFF00B884), Color(0xFF006B4E), "Emerald"),
+    AvatarPalette(Color(0xFFFFB703), Color(0xFFFB5607), "Sunset"),
+    AvatarPalette(Color(0xFF8338EC), Color(0xFF4A148C), "Violet"),
+    AvatarPalette(Color(0xFF06B6D4), Color(0xFF155E75), "Cyan")
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WhoIsWatchingScreen(
+    profiles: List<UserProfile>,
+    activeProfileId: String,
+    hasParentalPin: Boolean,
+    onSelectProfile: (UserProfile) -> Unit,
+    onAddProfile: (name: String, avatarIndex: Int, isKids: Boolean) -> Unit,
+    onUpdateProfile: (UserProfile) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isManaging by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<UserProfile?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    val initialFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(profiles.size) {
+        runCatching { initialFocusRequester.requestFocus() }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBlack)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        NetflixCrimson.copy(alpha = 0.16f),
+                        Color(0xFF0A0A0D),
+                        ObsidianBlack
+                    ),
+                    center = Offset(500f, 120f),
+                    radius = 900f
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("who_is_watching_screen")
+    ) {
+        val isWide = maxWidth >= 600.dp
+        val avatarSize = if (isWide) 136.dp else 112.dp
+        val tileSpacing = if (isWide) 28.dp else 20.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (isWide) 48.dp else 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Top bar with StreamFlix Wordmark
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StreamFlixWordmark(compact = false)
+                if (isManaging) {
+                    Surface(
+                        color = NetflixCrimson.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, NetflixCrimson)
+                    ) {
+                        Text(
+                            text = "EDIT MODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(if (isWide) 42.dp else 36.dp))
+
+            Text(
+                text = if (isManaging) "Manage Profiles" else "Who's watching?",
+                style = if (isWide) MaterialTheme.typography.displayMedium else MaterialTheme.typography.headlineLarge,
+                color = PureWhite,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = if (isManaging) {
+                    "Select a profile to edit its name, avatar, or Kids mode"
+                } else {
+                    "Choose a profile to load your watchlist and Continue Watching"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = SilverText,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(if (isWide) 42.dp else 32.dp))
+
+            // Netflix Profile Tiles Grid / Row
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(tileSpacing, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                maxItemsInEachRow = if (isWide) 5 else 2,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                profiles.forEachIndexed { index, profile ->
+                    val isDefaultFocusTarget = profile.id == activeProfileId ||
+                        (profiles.none { it.id == activeProfileId } && index == 0)
+
+                    ProfileTileCard(
+                        profile = profile,
+                        avatarSize = avatarSize,
+                        isManaging = isManaging,
+                        showLockHint = !profile.isKids && hasParentalPin,
+                        onClick = {
+                            if (isManaging) {
+                                editingProfile = profile
+                            } else {
+                                onSelectProfile(profile)
+                            }
+                        },
+                        modifier = Modifier
+                            .then(
+                                if (isDefaultFocusTarget) {
+                                    Modifier.focusRequester(initialFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .testTag("profile_tile_${profile.id}")
+                    )
+                }
+
+                // Add Profile Tile (up to 6 profiles)
+                if (profiles.size < 6) {
+                    AddProfileTileCard(
+                        avatarSize = avatarSize,
+                        onClick = { showAddDialog = true },
+                        modifier = Modifier.testTag("profile_add_tile")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(if (isWide) 48.dp else 36.dp))
+
+            // Manage Profiles / Done Button (Netflix iconic outlined pill)
+            var manageFocused by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .onFocusChanged { manageFocused = it.isFocused }
+                    .netflixTvFocusable(
+                        shape = RoundedCornerShape(6.dp),
+                        focusedScale = 1.06f,
+                        focusedBorderColor = PureWhite,
+                        unfocusedBorderColor = if (isManaging) PureWhite else MutedText,
+                        onClick = { isManaging = !isManaging }
+                    )
+                    .background(
+                        if (isManaging) PureWhite else if (manageFocused) ElevatedCardSurface else Color.Transparent
+                    )
+                    .padding(horizontal = 28.dp, vertical = 12.dp)
+                    .testTag("manage_profiles_button")
+            ) {
+                Text(
+                    text = if (isManaging) "Done" else "Manage Profiles",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isManaging) ObsidianBlack else if (manageFocused) PureWhite else SilverText,
+                    letterSpacing = 1.2.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+
+    if (showAddDialog) {
+        ProfileEditorDialog(
+            title = "Add Profile",
+            initialName = "",
+            initialAvatarIndex = profiles.size % profilePalettes.size,
+            initialIsKids = false,
+            canDelete = false,
+            onDismiss = { showAddDialog = false },
+            onSave = { name, avatarIdx, isKids ->
+                onAddProfile(name, avatarIdx, isKids)
+                showAddDialog = false
+            },
+            onDelete = {}
+        )
+    }
+
+    editingProfile?.let { current ->
+        ProfileEditorDialog(
+            title = "Edit Profile",
+            initialName = current.name,
+            initialAvatarIndex = current.avatarIndex,
+            initialIsKids = current.isKids,
+            canDelete = profiles.size > 1,
+            onDismiss = { editingProfile = null },
+            onSave = { name, avatarIdx, isKids ->
+                onUpdateProfile(
+                    current.copy(
+                        name = name,
+                        avatarIndex = avatarIdx,
+                        isKids = isKids
+                    )
+                )
+                editingProfile = null
+            },
+            onDelete = {
+                onDeleteProfile(current.id)
+                editingProfile = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileTileCard(
+    profile: UserProfile,
+    avatarSize: Dp,
+    isManaging: Boolean,
+    showLockHint: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.width(avatarSize + 12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(avatarSize)
+                .onFocusChanged { focused = it.isFocused }
+                .netflixTvFocusable(
+                    shape = RoundedCornerShape(10.dp),
+                    focusedScale = 1.10f,
+                    focusedBorderWidth = 3.dp,
+                    focusedBorderColor = PureWhite,
+                    unfocusedBorderColor = Color.Transparent,
+                    onClick = onClick
+                )
+        ) {
+            ProfileAvatarArtwork(
+                avatarIndex = profile.avatarIndex,
+                isKids = profile.isKids,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Edit overlay when in Manage Profiles mode
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isManaging,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ObsidianBlack.copy(alpha = 0.56f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = ObsidianBlack.copy(alpha = 0.8f),
+                        border = BorderStroke(1.5.dp, PureWhite),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit ${profile.name}",
+                                tint = PureWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (showLockHint && !isManaging) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = "PIN protected",
+                    tint = if (focused) PureWhite else MutedText,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = profile.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (focused) PureWhite else SilverText,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddProfileTileCard(
+    avatarSize: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.width(avatarSize + 12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(avatarSize)
+                .onFocusChanged { focused = it.isFocused }
+                .netflixTvFocusable(
+                    shape = RoundedCornerShape(10.dp),
+                    focusedScale = 1.10f,
+                    focusedBorderWidth = 2.5.dp,
+                    focusedBorderColor = PureWhite,
+                    unfocusedBorderColor = SubtleBorder,
+                    onClick = onClick
+                )
+                .background(if (focused) ElevatedCardSurface else CharcoalSurface),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (focused) PureWhite else ElevatedCardSurface,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Add Profile",
+                        tint = if (focused) ObsidianBlack else SilverText,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = "Add Profile",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (focused) PureWhite else SilverText,
+            fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Iconic Netflix-inspired square profile avatar rendered crisp at any size (Profile Picker, TV Rail, Top Bar).
+ */
+@Composable
+fun ProfileAvatarArtwork(
+    avatarIndex: Int,
+    isKids: Boolean,
+    modifier: Modifier = Modifier,
+    showKidsBadge: Boolean = true
+) {
+    val palette = profilePalettes[avatarIndex.mod(profilePalettes.size)]
+    Box(
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(palette.start, palette.end)
+                )
+            )
+    ) {
+        // Minimalist geometric smiling face (classic Netflix avatar vibe)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val eyeRadius = w * 0.075f
+            val eyeY = h * 0.36f
+            val leftEyeX = w * 0.30f
+            val rightEyeX = w * 0.70f
+
+            // Subtle top highlight sheen
+            drawCircle(
+                color = Color.White.copy(alpha = 0.10f),
+                radius = w * 0.55f,
+                center = Offset(w * 0.2f, h * 0.1f)
+            )
+
+            // Eyes
+            drawCircle(
+                color = Color.White,
+                radius = eyeRadius,
+                center = Offset(leftEyeX, eyeY)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = eyeRadius,
+                center = Offset(rightEyeX, eyeY)
+            )
+
+            // Asymmetric playful Netflix-style grin arc
+            drawArc(
+                color = Color.White,
+                startAngle = 18f,
+                sweepAngle = 144f,
+                useCenter = false,
+                topLeft = Offset(w * 0.22f, h * 0.34f),
+                size = Size(w * 0.56f, h * 0.36f),
+                style = Stroke(width = (w * 0.065f).coerceAtLeast(2.5f), cap = StrokeCap.Round)
+            )
+        }
+
+        if (isKids && showKidsBadge) {
+            Surface(
+                color = ObsidianBlack.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(topStart = 6.dp),
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                Text(
+                    text = "KIDS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFFD166),
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileEditorDialog(
+    title: String,
+    initialName: String,
+    initialAvatarIndex: Int,
+    initialIsKids: Boolean,
+    canDelete: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (name: String, avatarIndex: Int, isKids: Boolean) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var avatarIndex by remember { mutableIntStateOf(initialAvatarIndex) }
+    var isKids by remember { mutableStateOf(initialIsKids) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CharcoalSurface,
+        titleContentColor = PureWhite,
+        textContentColor = SilverText,
+        shape = RoundedCornerShape(14.dp),
+        title = {
+            Text(text = title, style = MaterialTheme.typography.headlineSmall)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ProfileAvatarArtwork(
+                        avatarIndex = avatarIndex,
+                        isKids = isKids,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { if (it.length <= 20) name = it },
+                        label = { Text("Profile Name") },
+                        placeholder = { Text("e.g., Alex, Living Room") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = PureWhite,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedTextColor = PureWhite,
+                            unfocusedTextColor = PureWhite,
+                            focusedLabelColor = PureWhite,
+                            unfocusedLabelColor = SilverText,
+                            cursorColor = NetflixCrimson
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Avatar Color",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SilverText
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        profilePalettes.forEachIndexed { idx, palette ->
+                            val selected = avatarIndex == idx
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Brush.linearGradient(listOf(palette.start, palette.end)))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) PureWhite else SubtleBorder,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { avatarIndex = idx },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Kids Profile",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Auto-enables Kids Safe Mode & Parental Controls",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
+                    }
+                    Switch(
+                        checked = isKids,
+                        onCheckedChange = { isKids = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureWhite,
+                            checkedTrackColor = NetflixCrimson
+                        )
+                    )
+                }
+
+                if (canDelete) {
+                    OutlinedButton(
+                        onClick = onDelete,
+                        border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = null,
+                            tint = NetflixCrimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete Profile", color = NetflixCrimson)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val finalName = name.trim().ifEmpty { if (isKids) "Kids" else "Viewer" }
+                    onSave(finalName, avatarIndex, isKids)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NetflixCrimson,
+                    contentColor = PureWhite
+                )
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SilverText)
+            }
+        }
+    )
+}

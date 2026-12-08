@@ -11,6 +11,7 @@ import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
 import com.example.data.model.SeriesGroup
+import com.example.data.model.UserProfile
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
 import com.example.data.stalker.StalkerCredentials
@@ -346,6 +347,11 @@ class IptvRepository(
     suspend fun setPlayerMode(mode: PlayerMode) = settingsStore.setPlayerMode(mode)
     suspend fun setPreferredExternalPackage(pkg: String) = settingsStore.setPreferredExternalPackage(pkg)
     suspend fun setProfileName(name: String) = settingsStore.setProfileName(name)
+    suspend fun selectProfile(profile: UserProfile) = settingsStore.selectProfile(profile)
+    suspend fun addProfile(name: String, avatarIndex: Int, isKids: Boolean) =
+        settingsStore.addProfile(name, avatarIndex, isKids)
+    suspend fun updateProfile(profile: UserProfile) = settingsStore.updateProfile(profile)
+    suspend fun deleteProfile(profileId: String) = settingsStore.deleteProfile(profileId)
     fun verifyPin(rawPin: String, storedHash: String): Boolean = settingsStore.verifyPin(rawPin, storedHash)
 
     private fun PlaylistEntity.toStalkerCredentials() = StalkerCredentials(

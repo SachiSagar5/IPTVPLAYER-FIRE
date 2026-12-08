@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.model.UserProfile
 import com.example.ui.components.ExternalPlayerChooserDialog
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.ParentalPinDialog
@@ -93,10 +94,12 @@ import com.example.ui.screens.BrowseScreen
 import com.example.ui.screens.MediaDetailScreen
 import com.example.ui.screens.MyListScreen
 import com.example.ui.screens.PlaylistsScreen
+import com.example.ui.screens.ProfileAvatarArtwork
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
+import com.example.ui.screens.WhoIsWatchingScreen
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -164,11 +167,14 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
         }
     }
 
-    // Hierarchical Back Button Support on non-Home screens
-    BackHandler(enabled = uiState.currentDestination != AppDestination.HOME &&
-        uiState.activePlayerItem == null &&
-        uiState.selectedDetailItem == null &&
-        uiState.selectedSeriesDetail == null
+    // Hierarchical Back Button Support on non-Home screens or when returning from Profile Switcher
+    BackHandler(
+        enabled = (uiState.showProfilePicker && uiState.hasCompletedInitialProfilePick) ||
+            (uiState.currentDestination != AppDestination.HOME &&
+                !uiState.showProfilePicker &&
+                uiState.activePlayerItem == null &&
+                uiState.selectedDetailItem == null &&
+                uiState.selectedSeriesDetail == null)
     ) {
         viewModel.handleGlobalBack()
     }
@@ -178,8 +184,11 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
             .fillMaxSize()
             .background(ObsidianBlack)
             .onPreviewKeyEvent { keyEvent ->
-                // Global Fire TV / Android TV Hardware Remote Shortcuts (when not inside fullscreen player)
-                if (uiState.activePlayerItem == null && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                // Global Fire TV / Android TV Hardware Remote Shortcuts (when not inside fullscreen player or profile picker)
+                if (uiState.activePlayerItem == null &&
+                    !uiState.showProfilePicker &&
+                    keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN
+                ) {
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_SEARCH -> {
                             viewModel.navigateTo(AppDestination.SEARCH)
@@ -279,6 +288,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 if (isWideScreen) {
                     NetflixExpandingTvRail(
                         currentDestination = uiState.currentDestination,
+                        activeProfile = uiState.settings.activeProfile,
+                        onOpenProfiles = viewModel::openProfilePicker,
                         onSelectDestination = viewModel::navigateTo
                     )
                 }
@@ -288,7 +299,9 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                     if (!isWideScreen) {
                         NetflixTopBar(
                             currentDestination = uiState.currentDestination,
+                            activeProfile = uiState.settings.activeProfile,
                             onLogoClick = { viewModel.navigateTo(AppDestination.HOME) },
+                            onProfileClick = viewModel::openProfilePicker,
                             onSearchClick = { viewModel.navigateTo(AppDestination.SEARCH) },
                             onPlaylistsClick = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
                             onSettingsClick = { viewModel.navigateTo(AppDestination.SETTINGS) }
@@ -495,7 +508,25 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
             )
         }
 
-        // Parental Control 4-Digit PIN Dialog
+        // Netflix "Who's Watching?" Initial Launch & Profile Switcher Screen
+        AnimatedVisibility(
+            visible = uiState.showProfilePicker,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            WhoIsWatchingScreen(
+                profiles = uiState.settings.profiles,
+                activeProfileId = uiState.settings.activeProfileId,
+                hasParentalPin = uiState.settings.hasPinConfigured,
+                onSelectProfile = viewModel::selectProfile,
+                onAddProfile = viewModel::addProfile,
+                onUpdateProfile = viewModel::updateProfile,
+                onDeleteProfile = viewModel::deleteProfile
+            )
+        }
+
+        // Parental Control 4-Digit PIN Dialog (always above Who's Watching & overlays)
         uiState.pinPrompt?.let { prompt ->
             ParentalPinDialog(
                 title = prompt.title,
@@ -516,6 +547,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
 @Composable
 private fun NetflixExpandingTvRail(
     currentDestination: AppDestination,
+    activeProfile: UserProfile,
+    onOpenProfiles: () -> Unit,
     onSelectDestination: (AppDestination) -> Unit
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
@@ -548,7 +581,61 @@ private fun NetflixExpandingTvRail(
             StreamFlixWordmark(compact = !railHasFocus)
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        // Active Profile Switcher Row (opens "Who's watching?")
+        var profileFocused by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (profileFocused) HighCardSurface else Color.Transparent)
+                .onFocusChanged { profileFocused = it.isFocused }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                        keyEvent.nativeKeyEvent.isConfirmKey()
+                    ) {
+                        onOpenProfiles()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable { onOpenProfiles() }
+                .focusable()
+                .padding(horizontal = 10.dp)
+                .testTag("rail_switch_profile"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
+        ) {
+            ProfileAvatarArtwork(
+                avatarIndex = activeProfile.avatarIndex,
+                isKids = activeProfile.isKids,
+                showKidsBadge = false,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+            )
+            if (railHasFocus) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = activeProfile.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PureWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Switch Profile",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverText,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
 
         tvRailDestinations.forEach { nav ->
             val selected = currentDestination == nav.destination
@@ -632,7 +719,9 @@ private fun NetflixExpandingTvRail(
 @Composable
 private fun NetflixTopBar(
     currentDestination: AppDestination,
+    activeProfile: UserProfile,
     onLogoClick: () -> Unit,
+    onProfileClick: () -> Unit,
     onSearchClick: () -> Unit,
     onPlaylistsClick: () -> Unit,
     onSettingsClick: () -> Unit
@@ -712,6 +801,24 @@ private fun NetflixTopBar(
                     contentDescription = "Settings and Parental Controls",
                     tint = if (currentDestination == AppDestination.SETTINGS) NetflixCrimson else PureWhite
                 )
+            }
+
+            IconButton(
+                onClick = onProfileClick,
+                modifier = Modifier.testTag("topbar_profile_switcher")
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    ProfileAvatarArtwork(
+                        avatarIndex = activeProfile.avatarIndex,
+                        isKids = activeProfile.isKids,
+                        showKidsBadge = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
