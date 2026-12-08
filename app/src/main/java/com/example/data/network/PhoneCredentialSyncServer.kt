@@ -206,22 +206,28 @@ class PhoneCredentialSyncServer {
                     var m3uUrl = formParams["m3u_url"].orEmpty().trim().take(1024)
                     val autoConnect = formParams["auto_connect"] == "1"
 
-                    // Server-side Auto-Detect fallback if user pasted raw credentials and tapped Sync directly
-                    if (rawSmartPaste.isNotBlank() && (portalUrl.isBlank() && m3uUrl.isBlank())) {
+                    // Server-side Auto-Detect: fill missing primary AND advanced fields (SN, Device ID 1 & 2) from Smart Paste
+                    if (rawSmartPaste.isNotBlank()) {
                         when (val detected = CredentialAutoDetector.detect(rawSmartPaste)) {
                             is DetectedCredentials.StalkerPortal -> {
                                 if (name.isBlank()) name = detected.name
-                                portalUrl = detected.portalUrl
-                                rawMac = detected.macAddress
+                                if (portalUrl.isBlank()) portalUrl = detected.portalUrl
+                                if (rawMac.isBlank() || rawMac == "00:1A:79:") rawMac = detected.macAddress
                                 if (serial.isBlank()) serial = detected.serialNumber
                                 if (deviceId1.isBlank()) deviceId1 = detected.deviceId1
                                 if (deviceId2.isBlank()) deviceId2 = detected.deviceId2
                             }
                             is DetectedCredentials.M3uLink -> {
-                                if (name.isBlank()) name = detected.name
-                                m3uUrl = detected.m3uUrl
-                                rawMac = ""
-                                portalUrl = ""
+                                if (portalUrl.isBlank() && m3uUrl.isBlank()) {
+                                    if (name.isBlank()) name = detected.name
+                                    m3uUrl = detected.m3uUrl
+                                    rawMac = ""
+                                }
+                            }
+                            is DetectedCredentials.Incomplete -> {
+                                if (serial.isBlank()) serial = detected.detectedSerial
+                                if (deviceId1.isBlank()) deviceId1 = detected.detectedDeviceId1
+                                if (deviceId2.isBlank()) deviceId2 = detected.detectedDeviceId2
                             }
                             else -> Unit
                         }
@@ -672,21 +678,50 @@ class PhoneCredentialSyncServer {
       if (!text || !text.trim()) { badge.style.display = 'none'; return; }
       var urls = text.match(/https?:\/\/[^\s<>"'`)\]]+/gi) || [];
       var macMatch = text.match(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i);
-      var snMatch = text.match(/(?:serial(?:\s*number)?|s\/n|\bsn)\s*[:=\-]\s*([a-z0-9\-]{6,40})/i);
-      var dev1Match = text.match(/(?:device[_\s-]*id[_\s-]*1|dev1|id1)\s*[:=\-]\s*([a-z0-9]{8,128})/i);
-      var dev2Match = text.match(/(?:device[_\s-]*id[_\s-]*2|dev2|id2)\s*[:=\-]\s*([a-z0-9]{8,128})/i);
-      var userMatch = text.match(/(?:username|user(?:\s*name)?|login)\s*[:=\-]\s*([^\s,;"']+)/i);
-      var passMatch = text.match(/(?:password|pass(?:word)?|pwd)\s*[:=\-]\s*([^\s,;"']+)/i);
+      var noUrl = text.replace(/https?:\/\/[^\s<>"'`)\]]+/gi, ' ');
+      var sep = '["\'`*\\s]*(?:[:=\\-–—|•➤➔➜»]+|->|=>|\\r?\\n[ \\t]*)["\'`*\\s]*';
+      var snRe = new RegExp('(?:\\b(?:stb|mag|box)[_\\s.-]*)?(?:\\bserial(?:[_\\s.-]*(?:number|no\\.?|num|#))?|\\bs[./]n\\.?|\\bsn#?)' + sep + '([a-z0-9][a-z0-9\\-_]{5,39})\\b', 'i');
+      var dev1Re = new RegExp('(?:\\b(?:device|dev)(?:[_\\s.-]*id)?[_\\s.#-]*1|\\bdid[_\\s.#-]*1|\\bid[_\\s.#-]*1)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'i');
+      var dev2Re = new RegExp('(?:\\b(?:device|dev)(?:[_\\s.-]*id)?[_\\s.#-]*2|\\bdid[_\\s.#-]*2|\\bid[_\\s.#-]*2)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'i');
+      var genDevRe = new RegExp('(?:\\b(?:device|dev)[_\\s.-]*id|\\bdid|\\bhwid)(?![_\\s.#-]*[12])' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'gi');
+      var snMatch = text.match(snRe);
+      var dev1Match = text.match(dev1Re);
+      var dev2Match = text.match(dev2Re);
+      var dev1 = dev1Match ? dev1Match[1].toUpperCase() : '';
+      var dev2 = dev2Match ? dev2Match[1].toUpperCase() : '';
+      var genList = [];
+      var gm;
+      while ((gm = genDevRe.exec(text)) !== null) {
+        if (gm[1] && /\d/.test(gm[1])) genList.push(gm[1].toUpperCase());
+      }
+      if (!dev1 && genList.length > 0) dev1 = genList[0];
+      if (!dev2 && genList.length > 1) dev2 = genList[1];
+      var hexes = noUrl.match(/\b[0-9a-f]{32,64}\b/gi) || [];
+      if (!dev1 && hexes.length > 0) dev1 = hexes[0].toUpperCase();
+      if (!dev2 && hexes.length > 1 && hexes[1].toUpperCase() !== dev1) dev2 = hexes[1].toUpperCase();
+      if (dev1 && !dev2) dev2 = dev1;
+      var sn = snMatch ? snMatch[1].toUpperCase() : '';
+      if (!sn) {
+        var compactMac = macMatch ? macMatch[0].replace(/[:-]/g, '').toUpperCase() : '';
+        var magSn = (noUrl.match(/\b[0-9a-f]{12,16}\b/gi) || []).find(function(t) {
+          var u = t.toUpperCase();
+          return u !== compactMac && u !== dev1 && u !== dev2 && /\d/.test(u) && /[A-F]/.test(u);
+        });
+        if (magSn) sn = magSn.toUpperCase();
+      }
+      var userMatch = text.match(/(?:username|user(?:\s*name)?|login)\s*[:=\-➤➔»]+\s*([^\s,;"']+)/i);
+      var passMatch = text.match(/(?:password|pass(?:word)?|pwd)\s*[:=\-➤➔»]+\s*([^\s,;"']+)/i);
 
       if (macMatch && urls.length > 0) {
         var mac = macMatch[0].replace(/-/g, ':').toUpperCase();
         document.getElementById('portal_url').value = urls[0];
         document.getElementById('mac_address').value = mac;
         document.getElementById('m3u_url').value = '';
-        if (snMatch) document.getElementById('serial_number').value = snMatch[1].toUpperCase();
-        if (dev1Match) document.getElementById('device_id1').value = dev1Match[1].toUpperCase();
-        if (dev2Match) document.getElementById('device_id2').value = dev2Match[1].toUpperCase();
-        badge.textContent = 'Auto-detected: MAC / Stalker Portal (' + mac + ')';
+        if (sn) document.getElementById('serial_number').value = sn;
+        if (dev1) document.getElementById('device_id1').value = dev1;
+        if (dev2) document.getElementById('device_id2').value = dev2;
+        var advNote = (sn || dev1) ? ' + Advanced (SN/DevID)' : '';
+        badge.textContent = 'Auto-detected: MAC / Stalker Portal (' + mac + ')' + advNote;
         badge.style.display = 'block';
         return;
       }

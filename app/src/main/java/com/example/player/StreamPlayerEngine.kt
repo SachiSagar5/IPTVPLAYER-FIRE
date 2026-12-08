@@ -14,6 +14,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -33,7 +34,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Tuned Media3 / ExoPlayer buffer profile per content type so Live TV zaps fast with
- * a resilient jitter cushion while Movies & Series pre-buffer deeply for lag-free viewing.
+ * a resilient jitter cushion while Movies & Series buffer deeply yet resume instantly after seeking.
  */
 data class StreamBufferConfig(
     val minBufferMs: Int,
@@ -54,25 +55,35 @@ object StreamPlayerEngine {
 
     fun bufferConfigFor(contentType: ContentType): StreamBufferConfig = when (contentType) {
         ContentType.LIVE_TV -> StreamBufferConfig(
-            minBufferMs = 30_000,
-            maxBufferMs = 60_000,
+            minBufferMs = 25_000,
+            maxBufferMs = 50_000,
             bufferForPlaybackMs = 1_500,
-            bufferForPlaybackAfterRebufferMs = 3_500,
-            backBufferMs = 15_000,
-            targetBufferBytes = 48 * 1024 * 1024,
+            bufferForPlaybackAfterRebufferMs = 2_500,
+            backBufferMs = 12_000,
+            targetBufferBytes = 36 * 1024 * 1024,
             stallWatchdogTimeoutMs = 12_000L
         )
 
         ContentType.MOVIE,
         ContentType.SERIES -> StreamBufferConfig(
-            minBufferMs = 60_000,
-            maxBufferMs = 120_000,
-            bufferForPlaybackMs = 2_500,
-            bufferForPlaybackAfterRebufferMs = 5_000,
-            backBufferMs = 30_000,
-            targetBufferBytes = 96 * 1024 * 1024,
-            stallWatchdogTimeoutMs = 18_000L
+            minBufferMs = 30_000,
+            maxBufferMs = 60_000,
+            bufferForPlaybackMs = 1_500,
+            bufferForPlaybackAfterRebufferMs = 2_000,
+            backBufferMs = 20_000,
+            targetBufferBytes = 48 * 1024 * 1024,
+            stallWatchdogTimeoutMs = 15_000L
         )
+    }
+
+    /**
+     * Clamps a VOD seek target safely away from the exact EOF boundary so hardware decoders
+     * don't stall or hang when fast-forwarding near the end of a movie or episode.
+     */
+    fun clampVodSeekTarget(targetMs: Long, durationMs: Long): Long {
+        if (durationMs <= 0L) return targetMs.coerceAtLeast(0L)
+        val safeMax = (durationMs - 1_500L).coerceAtLeast(0L)
+        return targetMs.coerceIn(0L, safeMax)
     }
 
     /**
@@ -195,16 +206,14 @@ object StreamPlayerEngine {
 
         // IPTV MPEG-TS & VOD Extractor tuning:
         // - FLAG_ALLOW_NON_IDR_KEYFRAMES prevents infinite buffering spinner on live H.264/HEVC TS streams
-        // - Larger TS timestamp search window handles non-standard IPTV PAT/PMT spacing
-        // - Constant bitrate seeking enables instant scrubbing on TS/MP3/ADTS VOD files
+        // - Keep constant-bitrate seeking as fallback ONLY (never override MP4/MKV seek tables)
         val extractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                     DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
-            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 4)
+            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 2)
             .setConstantBitrateSeekingEnabled(true)
-            .setConstantBitrateSeekingAlwaysEnabled(true)
 
         val errorPolicy = createResilientLoadErrorPolicy()
 
@@ -221,7 +230,7 @@ object StreamPlayerEngine {
             )
             .setTargetBufferBytes(bufferConfig.targetBufferBytes)
             .setBackBuffer(bufferConfig.backBufferMs, /* retainBackBufferFromKeyframe = */ true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         // Enable decoder fallback so Fire TV / Android TV boxes fall back cleanly instead of hanging on exotic profiles
@@ -254,6 +263,12 @@ object StreamPlayerEngine {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
+                // Use CLOSEST_SYNC for Movies & Series so seeking jumps directly to the nearest keyframe
+                // instead of forcing the hardware decoder to fast-decode hundreds of discarded frames (which causes hangs)
+                if (item.contentType != ContentType.LIVE_TV) {
+                    setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                }
+
                 val mediaItem = buildMediaItem(item)
                 val mimeType = inferMimeType(item.streamUrl)
                 if (mimeType == MimeTypes.APPLICATION_M3U8) {

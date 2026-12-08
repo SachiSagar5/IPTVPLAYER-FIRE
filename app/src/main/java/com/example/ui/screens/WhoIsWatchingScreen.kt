@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -133,43 +134,46 @@ fun WhoIsWatchingScreen(
                         Color(0xFF0A0A0D),
                         ObsidianBlack
                     ),
-                    center = Offset(500f, 120f),
-                    radius = 900f
+                    center = Offset.Unspecified,
+                    radius = 950f
                 )
             )
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("who_is_watching_screen")
     ) {
-        val isWide = maxWidth >= 600.dp
+        val screenWidth = maxWidth
+        val screenHeight = maxHeight
+        val isWide = screenWidth >= 600.dp
         val avatarSize = if (isWide) {
-            minOf(maxHeight * 0.18f, maxWidth * 0.105f).coerceIn(72.dp, 96.dp)
+            minOf(screenHeight * 0.18f, screenWidth * 0.105f).coerceIn(72.dp, 96.dp)
         } else {
-            (maxWidth * 0.24f).coerceIn(78.dp, 98.dp)
+            (screenWidth * 0.24f).coerceIn(78.dp, 98.dp)
         }
         val tileSpacing = if (isWide) {
-            (maxWidth * 0.024f).coerceIn(18.dp, 28.dp)
+            (screenWidth * 0.024f).coerceIn(18.dp, 28.dp)
         } else {
             18.dp
         }
-        val topSpacer = if (isWide) (maxHeight * 0.045f).coerceIn(14.dp, 28.dp) else 24.dp
-        val gridTopSpacer = if (isWide) (maxHeight * 0.055f).coerceIn(18.dp, 32.dp) else 24.dp
-        val buttonTopSpacer = if (isWide) (maxHeight * 0.06f).coerceIn(20.dp, 34.dp) else 28.dp
+        val horizontalPadding = if (isWide) (screenWidth * 0.045f).coerceIn(24.dp, 48.dp) else 20.dp
+        val verticalPadding = if (isWide) 16.dp else 20.dp
+        val titleTopSpacer = if (isWide) (screenHeight * 0.03f).coerceIn(12.dp, 22.dp) else 18.dp
+        val gridTopSpacer = if (isWide) (screenHeight * 0.045f).coerceIn(18.dp, 30.dp) else 24.dp
+        val buttonTopSpacer = if (isWide) (screenHeight * 0.05f).coerceIn(20.dp, 32.dp) else 26.dp
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(
-                    horizontal = if (isWide) (maxWidth * 0.045f).coerceIn(24.dp, 48.dp) else 20.dp,
-                    vertical = if (isWide) 14.dp else 18.dp
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = horizontalPadding, vertical = verticalPadding)
+                .heightIn(min = (screenHeight - verticalPadding * 2).coerceAtLeast(0.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            // Top bar with StreamFlix Wordmark
+            // Centered StreamFlix Wordmark (+ optional EDIT MODE pill)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StreamFlixWordmark(compact = false, mini = isWide)
@@ -189,17 +193,18 @@ fun WhoIsWatchingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(topSpacer))
+            Spacer(modifier = Modifier.height(titleTopSpacer))
 
             Text(
                 text = if (isManaging) "Manage Profiles" else "Who's watching?",
                 style = if (isWide) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
                 color = PureWhite,
                 fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = if (isManaging) {
@@ -209,15 +214,16 @@ fun WhoIsWatchingScreen(
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = SilverText,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
 
             Spacer(modifier = Modifier.height(gridTopSpacer))
 
-            // Netflix Profile Tiles Grid / Row (compact circular avatars auto-sized to screen)
+            // Netflix Profile Tiles Grid / Row (compact circular avatars centered on screen)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(tileSpacing, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 16.dp, Alignment.CenterVertically),
                 maxItemsInEachRow = if (isWide) 6 else 2,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -277,17 +283,17 @@ fun WhoIsWatchingScreen(
                         if (isManaging) PureWhite else if (manageFocused) ElevatedCardSurface else Color.Transparent
                     )
                     .padding(horizontal = 22.dp, vertical = 9.dp)
-                    .testTag("manage_profiles_button")
+                    .testTag("manage_profiles_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (isManaging) "Done" else "Manage Profiles",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (isManaging) ObsidianBlack else if (manageFocused) PureWhite else SilverText,
-                    letterSpacing = 1.sp
+                    letterSpacing = 1.sp,
+                    textAlign = TextAlign.Center
                 )
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 

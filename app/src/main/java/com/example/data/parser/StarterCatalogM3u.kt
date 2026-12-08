@@ -33,16 +33,16 @@ https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
 #EXTINF:-1 tvg-id="doc.live.7" tvg-chno="107" tvg-type="live" tvg-rating="LIVE HD" group-title="Documentary" tvg-desc="Wildlife expeditions, ocean depths, and architectural wonders in crisp HD.",Terra Documentary HD
 https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8
 
-#EXTINF:-1 tvg-id="movie.tears" tvg-type="movie" tvg-rating="PG-13" group-title="Sci-Fi Movies" tvg-desc="In a futuristic Amsterdam, a group of warriors and scientists gather to stage a crucial event from the past in a desperate attempt to save the world from destructive robots.",Tears of Steel (2012)
+#EXTINF:-1 tvg-id="movie.tears" tvg-type="movie" tvg-rating="PG-13" group-title="Sci-Fi Movies" tvg-director="Ian Hubert" tvg-cast="Derek de Lint (Old Thom), Sergio Hasselbaink (Barley), Rogier Schippers (Captain), Vanja Rukavina (Thom), Denise Rebergen (Celia), Jody Bhe (40%)" tvg-desc="In a futuristic Amsterdam, a group of warriors and scientists gather to stage a crucial event from the past in a desperate attempt to save the world from destructive robots.",Tears of Steel (2012)
 https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4
 
-#EXTINF:-1 tvg-id="movie.sintel" tvg-type="movie" tvg-rating="PG" group-title="Fantasy Movies" tvg-desc="A lonely young woman named Sintel searches across treacherous frozen peaks for a baby dragon she befriended and named Scales.",Sintel (2010)
+#EXTINF:-1 tvg-id="movie.sintel" tvg-type="movie" tvg-rating="PG" group-title="Fantasy Movies" tvg-director="Colin Levy" tvg-cast="Halina Reijn (Sintel), Thom Hoffman (Shaman)" tvg-desc="A lonely young woman named Sintel searches across treacherous frozen peaks for a baby dragon she befriended and named Scales.",Sintel (2010)
 https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4
 
-#EXTINF:-1 tvg-id="movie.bbb" tvg-type="movie" tvg-rating="G" group-title="Kids & Family Movies" tvg-desc="A giant, gentle rabbit awakens to a peaceful spring morning until three mischievous forest rodents push his patience too far.",Big Buck Bunny (2008)
+#EXTINF:-1 tvg-id="movie.bbb" tvg-type="movie" tvg-rating="G" group-title="Kids & Family Movies" tvg-director="Sacha Goedegebure" tvg-cast="Ton Roosendaal (Producer), Jan Morgenstern (Composer), Andreas Goralczyk (Art Director)" tvg-desc="A giant, gentle rabbit awakens to a peaceful spring morning until three mischievous forest rodents push his patience too far.",Big Buck Bunny (2008)
 https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4
 
-#EXTINF:-1 tvg-id="movie.elephants" tvg-type="movie" tvg-rating="PG-13" group-title="Sci-Fi Movies" tvg-desc="Two strange characters explore a surreal, cavernous mechanical world where reality bends to the imagination of its eccentric guide.",Elephants Dream (2006)
+#EXTINF:-1 tvg-id="movie.elephants" tvg-type="movie" tvg-rating="PG-13" group-title="Sci-Fi Movies" tvg-director="Bassam Kurdali" tvg-cast="Tygo Gernandt (Proog), Cas Jansen (Emo)" tvg-desc="Two strange characters explore a surreal, cavernous mechanical world where reality bends to the imagination of its eccentric guide.",Elephants Dream (2006)
 https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4
 
 #EXTINF:-1 tvg-id="movie.joyrides" tvg-type="movie" tvg-rating="PG" group-title="Action Movies" tvg-desc="High-speed desert drift runs and precision stunt cinematography captured in crisp widescreen.",For Bigger Blazes (2015)

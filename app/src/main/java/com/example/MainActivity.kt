@@ -424,8 +424,19 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
         ) {
             uiState.selectedDetailItem?.let { detailItem ->
                 val related = remember(detailItem.id, uiState.allItems) {
-                    uiState.allItems.filter {
+                    val sameGroup = uiState.allItems.filter {
                         it.id != detailItem.id && it.groupTitle == detailItem.groupTitle
+                    }
+                    if (sameGroup.size >= 10) {
+                        sameGroup
+                    } else {
+                        val sameGroupIds = sameGroup.mapTo(HashSet()) { it.id }
+                        val sameTypeFallback = uiState.allItems.filter {
+                            it.id != detailItem.id &&
+                                it.id !in sameGroupIds &&
+                                it.contentType == detailItem.contentType
+                        }
+                        (sameGroup + sameTypeFallback).take(14)
                     }
                 }
                 MediaDetailScreen(
@@ -450,14 +461,23 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
             exit = fadeOut()
         ) {
             uiState.selectedSeriesDetail?.let { series ->
+                val relatedSeries = remember(series.seriesName, uiState.seriesGroups) {
+                    val others = uiState.seriesGroups.filter { it.seriesName != series.seriesName }
+                    val sameGroup = others.filter { it.groupTitle == series.groupTitle }
+                    val rest = others.filter { it.groupTitle != series.groupTitle }
+                    (sameGroup + rest).take(12)
+                }
                 SeriesDetailScreen(
                     series = series,
+                    relatedSeries = relatedSeries,
                     isLoadingEpisodes = uiState.isLoadingSeriesEpisodes,
                     isPlayerOpen = uiState.activePlayerItem != null || uiState.isResolvingStream,
+                    isSeriesLocked = { viewModel.isSeriesLocked(it, uiState) },
                     onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
                     onPlayEpisodeFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
                     onToggleWatchlist = viewModel::toggleSeriesWatchlist,
+                    onSelectRelatedSeries = viewModel::onSeriesClicked,
                     onBack = viewModel::closeDetail
                 )
             }

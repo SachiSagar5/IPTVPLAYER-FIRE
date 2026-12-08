@@ -33,7 +33,10 @@ sealed interface DetectedCredentials {
     data class Incomplete(
         val hint: String,
         val detectedUrl: String? = null,
-        val detectedMac: String? = null
+        val detectedMac: String? = null,
+        val detectedSerial: String = "",
+        val detectedDeviceId1: String = "",
+        val detectedDeviceId2: String = ""
     ) : DetectedCredentials
 }
 
@@ -60,35 +63,64 @@ object CredentialAutoDetector {
 
     // Bare 12-hex MAC explicitly following a MAC label (e.g. MAC: 001A79ABCDEF)
     private val labeledCompactMacRegex = Regex(
-        """(?im)\bmac(?:\s*address|\s*id)?\s*[:=\-]\s*([0-9A-Fa-f]{12})\b"""
+        """(?im)\bmac(?:[_\s.-]*(?:address|addr|id))?["'`*\s]*(?:[:=\-–—>|➤➔»]|->|=>|\n|\s+)["'`*\s]*([0-9A-Fa-f]{12})\b"""
     )
 
     private val nameRegex = Regex(
-        """(?im)^[^a-zA-Z0-9\n]*(?:portal\s*name|playlist\s*name|server\s*name|provider|name|title)\s*[:=\-]\s*(.+)$"""
+        """(?im)^[^a-zA-Z0-9\n]*(?:portal\s*name|playlist\s*name|server\s*name|provider|name|title)["'`*\s]*[:=\-➤➔»]+["'`*\s]*(.+)$"""
     )
 
+    // Flexible separator between key and value (handles :, =, -, arrows, emojis, markdown, JSON quotes, or single newline)
+    private const val SEP = """["'`*\s]*(?:[:=\-–—|•➤➔➜»👉]+|->|=>|(?:\r?\n[ \t]*))["'`*\s]*"""
+
+    // Serial Number: SN, S/N, S.N., Serial, Serial Number, Serial_Number, Serial No., STB SN, Box SN
     private val serialRegex = Regex(
-        """(?im)(?:serial(?:\s*number)?|s/n|\bsn)\s*[:=\-]\s*([A-Za-z0-9\-]{6,40})\b"""
+        """(?im)(?:\b(?:stb|mag|box)[_\s.-]*)?(?:\bserial(?:[_\s.-]*(?:number|no\.?|num|#))?|\bs[./]n\.?|\bsn#?)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{5,39})\b"""
     )
 
+    // Space-separated single-line SN fallback (e.g. "SN 3CD783AD56872")
+    private val serialSpaceRegex = Regex(
+        """(?im)(?:\bserial[_\s.-]*(?:number|no\.?)?|\bs/n|\bsn)\s+([A-Fa-f0-9]{8,24})\b"""
+    )
+
+    // Device ID 1: Device ID 1, Device_Id1, DeviceID1, Dev ID 1, Device #1, Device 1, DID1, ID 1, ID1
     private val deviceId1Regex = Regex(
-        """(?im)(?:device[_\s-]*id[_\s-]*1|dev[_\s-]*id[_\s-]*1|dev1|id1)\s*[:=\-]\s*([A-Za-z0-9]{8,128})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*1|\bdid[_\s.#-]*1|\bid[_\s.#-]*1)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
     )
 
+    // Device ID 2: Device ID 2, Device_Id2, DeviceID2, Dev ID 2, Device #2, Device 2, DID2, ID 2, ID2
     private val deviceId2Regex = Regex(
-        """(?im)(?:device[_\s-]*id[_\s-]*2|dev[_\s-]*id[_\s-]*2|dev2|id2)\s*[:=\-]\s*([A-Za-z0-9]{8,128})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*2|\bdid[_\s.#-]*2|\bid[_\s.#-]*2)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
     )
 
+    // Generic Device ID (without 1/2 suffix): Device ID, Device_Id, DeviceId, Dev ID, DevID, DID, HWID
     private val genericDeviceIdRegex = Regex(
-        """(?im)\bdevice[_\s-]*id\s*[:=\-]\s*([A-Za-z0-9]{8,128})\b"""
+        """(?im)(?:\b(?:device|dev)[_\s.-]*id|\bdid|\bhwid|\bhardware[_\s.-]*id)(?![_\s.#-]*[12])$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
     )
+
+    // Space-separated single-line Device ID fallback (e.g. "Device ID 1 4F8A9C...")
+    private val deviceId1SpaceRegex = Regex(
+        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*1|\bdid1|\bid1)\s+([A-Fa-f0-9]{16,128})\b"""
+    )
+    private val deviceId2SpaceRegex = Regex(
+        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*2|\bdid2|\bid2)\s+([A-Fa-f0-9]{16,128})\b"""
+    )
+    private val genericDeviceIdSpaceRegex = Regex(
+        """(?im)(?:\b(?:device|dev)[_\s.-]*id|\bdid)(?![_\s.#-]*[12])\s+([A-Fa-f0-9]{16,128})\b"""
+    )
+
+    // Standalone 32-char or 64-char hex token (standard SHA-256 MAG Device ID format)
+    private val standaloneLongHexRegex = Regex("""(?<![A-Za-z0-9/=&?._-])([0-9A-Fa-f]{32,64})(?![A-Za-z0-9/=&?._-])""")
+
+    // Standalone 12-16 char MAG hex serial (must contain both letters and digits)
+    private val standaloneMagSerialRegex = Regex("""(?<![A-Za-z0-9:/=&?._-])([0-9A-Fa-f]{12,16})(?![A-Za-z0-9:/=&?._-])""")
 
     private val usernameRegex = Regex(
-        """(?im)(?:username|user(?:\s*name)?|login|u/n)\s*[:=\-]\s*([^\s,;"']+)"""
+        """(?im)(?:username|user(?:\s*name)?|login|u/n)["'`*\s]*[:=\-➤➔»]+["'`*\s]*([^\s,;'"`]+)"""
     )
 
     private val passwordRegex = Regex(
-        """(?im)(?:password|pass(?:word)?|pwd|p/w)\s*[:=\-]\s*([^\s,;"']+)"""
+        """(?im)(?:password|pass(?:word)?|pwd|p/w)["'`*\s]*[:=\-➤➔»]+["'`*\s]*([^\s,;'"`]+)"""
     )
 
     private val stalkerPathHints = listOf(
@@ -110,6 +142,11 @@ object CredentialAutoDetector {
         "output=m3u8",
         "output=hls",
         "playlist"
+    )
+
+    private val reservedNonCredentialWords = setOf(
+        "NUMBER", "ADDRESS", "PORTAL", "STALKER", "DEVICE", "SERIAL",
+        "ACTIVE", "EXPIRED", "UNLIMITED", "DEFAULT", "AUTO", "NONE", "NULL", "TRUE", "FALSE"
     )
 
     fun detect(rawInput: String): DetectedCredentials {
@@ -140,13 +177,20 @@ object CredentialAutoDetector {
         // 3. Extract MAC address (prioritize MAG 00:1A:79 prefix if multiple MACs exist)
         val macAddress = extractMac(text)
 
-        // 4. Extract optional metadata fields
+        // 4. Extract optional metadata & advanced Stalker credentials (Serial, Device ID 1, Device ID 2)
         val explicitName = extractName(text)
-        val serialNumber = serialRegex.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase().orEmpty()
-        val dev1 = deviceId1Regex.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase()
-            ?: genericDeviceIdRegex.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase().orEmpty()
-        val dev2 = deviceId2Regex.find(text)?.groupValues?.getOrNull(1)?.trim()?.uppercase().orEmpty()
-            .ifBlank { dev1 }
+        val textWithoutUrls = fullUrlRegex.replace(text, " ")
+        val compactMacHex = macAddress?.replace(":", "").orEmpty()
+
+        val (dev1, dev2) = extractDeviceIds(textWithoutUrls, text)
+        val serialNumber = extractSerialNumber(
+            textWithoutUrls = textWithoutUrls,
+            fullText = text,
+            compactMacHex = compactMacHex,
+            deviceId1 = dev1,
+            deviceId2 = dev2,
+            hasStalkerContext = macAddress != null || urls.any { isClearlyStalkerUrl(it) }
+        )
 
         // 5. MAC + URL -> Stalker / MAG Portal
         if (macAddress != null && urls.isNotEmpty()) {
@@ -189,11 +233,14 @@ object CredentialAutoDetector {
             )
         }
 
-        // 8. MAC found without a portal URL -> prompt user for URL
+        // 8. MAC found without a portal URL -> prompt user for URL (preserve any SN/Device IDs found!)
         if (macAddress != null) {
             return DetectedCredentials.Incomplete(
                 hint = "MAC $macAddress detected. Include your Stalker Portal URL (http://...) to auto-fill.",
-                detectedMac = macAddress
+                detectedMac = macAddress,
+                detectedSerial = serialNumber,
+                detectedDeviceId1 = dev1,
+                detectedDeviceId2 = dev2
             )
         }
 
@@ -201,10 +248,13 @@ object CredentialAutoDetector {
         //    otherwise treat as an M3U / shortened playlist URL.
         val firstUrl = urls.firstOrNull()
         if (firstUrl != null) {
-            if (isClearlyStalkerUrl(firstUrl)) {
+            if (isClearlyStalkerUrl(firstUrl) || serialNumber.isNotBlank() || dev1.isNotBlank()) {
                 return DetectedCredentials.Incomplete(
                     hint = "Stalker Portal URL detected. Paste the MAG MAC address (00:1A:79:...) too.",
-                    detectedUrl = firstUrl
+                    detectedUrl = firstUrl,
+                    detectedSerial = serialNumber,
+                    detectedDeviceId1 = dev1,
+                    detectedDeviceId2 = dev2
                 )
             }
             val name = explicitName.ifBlank { deriveFriendlyName(firstUrl, "M3U Playlist") }
@@ -216,8 +266,111 @@ object CredentialAutoDetector {
         }
 
         return DetectedCredentials.Incomplete(
-            hint = "No valid URL or MAC address found yet. Paste your provider message or M3U link."
+            hint = "No valid URL or MAC address found yet. Paste your provider message or M3U link.",
+            detectedSerial = serialNumber,
+            detectedDeviceId1 = dev1,
+            detectedDeviceId2 = dev2
         )
+    }
+
+    private fun extractDeviceIds(textWithoutUrls: String, fullText: String): Pair<String, String> {
+        fun cleanCandidate(raw: String?): String {
+            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';').uppercase()
+            if (cleaned.length < 8) return ""
+            if (cleaned in reservedNonCredentialWords) return ""
+            // Reject plain English words without any digit (Device IDs always contain digits/hex)
+            if (cleaned.none { it.isDigit() }) return ""
+            return cleaned
+        }
+
+        var dev1 = cleanCandidate(deviceId1Regex.find(fullText)?.groupValues?.getOrNull(1))
+            .ifBlank { cleanCandidate(deviceId1SpaceRegex.find(fullText)?.groupValues?.getOrNull(1)) }
+        var dev2 = cleanCandidate(deviceId2Regex.find(fullText)?.groupValues?.getOrNull(1))
+            .ifBlank { cleanCandidate(deviceId2SpaceRegex.find(fullText)?.groupValues?.getOrNull(1)) }
+
+        // Check generic "Device ID:" / "Dev ID:" matches (supports 1 or 2 unlabeled generic Device ID lines)
+        if (dev1.isBlank() || dev2.isBlank()) {
+            val genericMatches = (genericDeviceIdRegex.findAll(fullText) + genericDeviceIdSpaceRegex.findAll(fullText))
+                .map { cleanCandidate(it.groupValues.getOrNull(1)) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+
+            if (dev1.isBlank() && genericMatches.isNotEmpty()) {
+                dev1 = genericMatches[0]
+            }
+            if (dev2.isBlank() && genericMatches.size >= 2) {
+                dev2 = genericMatches[1]
+            }
+        }
+
+        // Fallback: detect unlabeled standalone 32–64 char SHA-256 / hex Device IDs (outside URLs)
+        if (dev1.isBlank() || dev2.isBlank()) {
+            val standaloneHexes = standaloneLongHexRegex.findAll(textWithoutUrls)
+                .map { it.groupValues[1].uppercase() }
+                .filter { hex -> hex.any { it.isDigit() } && hex.any { it in 'A'..'F' } }
+                .distinct()
+                .toList()
+
+            if (dev1.isBlank() && standaloneHexes.isNotEmpty()) {
+                dev1 = standaloneHexes[0]
+            }
+            if (dev2.isBlank() && standaloneHexes.size >= 2) {
+                val second = standaloneHexes.firstOrNull { it != dev1 }
+                if (!second.isNullOrBlank()) {
+                    dev2 = second
+                }
+            }
+        }
+
+        // Standard Stalker/MAG behavior: Device ID 2 defaults to Device ID 1 when only 1 ID is provided
+        if (dev1.isNotBlank() && dev2.isBlank()) {
+            dev2 = dev1
+        } else if (dev1.isBlank() && dev2.isNotBlank()) {
+            dev1 = dev2
+        }
+
+        return dev1 to dev2
+    }
+
+    private fun extractSerialNumber(
+        textWithoutUrls: String,
+        fullText: String,
+        compactMacHex: String,
+        deviceId1: String,
+        deviceId2: String,
+        hasStalkerContext: Boolean
+    ): String {
+        fun cleanSerial(raw: String?): String {
+            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';').uppercase()
+            if (cleaned.length < 6) return ""
+            if (cleaned in reservedNonCredentialWords) return ""
+            if (cleaned.none { it.isDigit() }) return ""
+            if (cleaned == compactMacHex) return ""
+            if (cleaned == deviceId1 || cleaned == deviceId2) return ""
+            return cleaned
+        }
+
+        val labeled = cleanSerial(serialRegex.find(fullText)?.groupValues?.getOrNull(1))
+            .ifBlank { cleanSerial(serialSpaceRegex.find(fullText)?.groupValues?.getOrNull(1)) }
+        if (labeled.isNotBlank()) return labeled
+
+        // Fallback for unlabeled Stalker blocks containing a standalone 13-char hex MAG serial (e.g. 3CD783AD56872)
+        if (hasStalkerContext) {
+            val standalone = standaloneMagSerialRegex.findAll(textWithoutUrls)
+                .map { it.groupValues[1].uppercase() }
+                .firstOrNull { token ->
+                    token.length in 12..16 &&
+                        token != compactMacHex &&
+                        token != deviceId1 &&
+                        token != deviceId2 &&
+                        token.any { it.isDigit() } &&
+                        token.any { it in 'A'..'F' }
+                }
+            if (!standalone.isNullOrBlank()) return standalone
+        }
+
+        return ""
     }
 
     private fun extractUrls(text: String): List<String> {

@@ -213,11 +213,33 @@ fun PlaylistsScreen(
                 if (!detected.detectedMac.isNullOrBlank()) {
                     stalkerMacAddress = detected.detectedMac
                 }
-                if (!detected.detectedUrl.isNullOrBlank() || !detected.detectedMac.isNullOrBlank()) {
+                if (detected.detectedSerial.isNotBlank()) {
+                    stalkerSerialNumber = detected.detectedSerial
+                }
+                if (detected.detectedDeviceId1.isNotBlank()) {
+                    stalkerDeviceId1 = detected.detectedDeviceId1
+                }
+                if (detected.detectedDeviceId2.isNotBlank()) {
+                    stalkerDeviceId2 = detected.detectedDeviceId2
+                }
+                val hasAdvanced = detected.detectedSerial.isNotBlank() ||
+                    detected.detectedDeviceId1.isNotBlank() ||
+                    detected.detectedDeviceId2.isNotBlank()
+                if (hasAdvanced) {
+                    stalkerAdvancedExpanded = true
+                }
+                if (!detected.detectedUrl.isNullOrBlank() ||
+                    !detected.detectedMac.isNullOrBlank() ||
+                    hasAdvanced
+                ) {
                     autoDetectSectionExpanded = false
                     m3uSectionExpanded = false
                     stalkerSectionExpanded = true
-                    autoDetectStatusBanner = "Filled detected field into Stalker Portal form."
+                    autoDetectStatusBanner = if (hasAdvanced) {
+                        "Filled detected MAC & Advanced (SN / Device ID) fields into Stalker Portal form."
+                    } else {
+                        "Filled detected field into Stalker Portal form."
+                    }
                 }
             }
         }
@@ -1275,6 +1297,9 @@ private fun AutoDetectPreviewContent(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (detected) {
             is DetectedCredentials.StalkerPortal -> {
+                val hasAdvanced = detected.serialNumber.isNotBlank() ||
+                    detected.deviceId1.isNotBlank() ||
+                    detected.deviceId2.isNotBlank()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1290,6 +1315,19 @@ private fun AutoDetectPreviewContent(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    if (hasAdvanced) {
+                        Surface(
+                            color = MatchGreen.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = "+ ADVANCED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MatchGreen,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
                 DetectedFieldLine("Portal Name", detected.name)
                 DetectedFieldLine("Portal URL", detected.portalUrl)
@@ -1300,7 +1338,7 @@ private fun AutoDetectPreviewContent(
                 if (detected.deviceId1.isNotBlank()) {
                     DetectedFieldLine("Device ID 1", detected.deviceId1)
                 }
-                if (detected.deviceId2.isNotBlank() && detected.deviceId2 != detected.deviceId1) {
+                if (detected.deviceId2.isNotBlank()) {
                     DetectedFieldLine("Device ID 2", detected.deviceId2)
                 }
 
@@ -1444,7 +1482,20 @@ private fun AutoDetectPreviewContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverText
                 )
-                if (!detected.detectedUrl.isNullOrBlank() || !detected.detectedMac.isNullOrBlank()) {
+                if (detected.detectedSerial.isNotBlank()) {
+                    DetectedFieldLine("Serial (SN)", detected.detectedSerial)
+                }
+                if (detected.detectedDeviceId1.isNotBlank()) {
+                    DetectedFieldLine("Device ID 1", detected.detectedDeviceId1)
+                }
+                if (detected.detectedDeviceId2.isNotBlank()) {
+                    DetectedFieldLine("Device ID 2", detected.detectedDeviceId2)
+                }
+                val hasAnyDetected = !detected.detectedUrl.isNullOrBlank() ||
+                    !detected.detectedMac.isNullOrBlank() ||
+                    detected.detectedSerial.isNotBlank() ||
+                    detected.detectedDeviceId1.isNotBlank()
+                if (hasAnyDetected) {
                     OutlinedButton(
                         onClick = onFillIntoForm,
                         border = BorderStroke(1.dp, SubtleBorder),
@@ -1453,7 +1504,7 @@ private fun AutoDetectPreviewContent(
                             .fillMaxWidth()
                             .height(44.dp)
                     ) {
-                        Text("Fill Partial into MAC Portal Form", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                        Text("Fill Detected into MAC Portal Form", color = PureWhite, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

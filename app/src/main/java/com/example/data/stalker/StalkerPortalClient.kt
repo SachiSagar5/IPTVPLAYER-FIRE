@@ -917,8 +917,19 @@ class StalkerPortalClient {
                     val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
                     val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
                     val year = obj.optString("year").trim()
-                    val desc = obj.optString("description").trim()
+                    val baseDesc = obj.optString("description").trim()
                         .ifBlank { "On-demand title from Stalker Portal ($group)." }
+                    val actors = firstNonBlankField(obj, "actors", "cast", "starring")
+                    val director = firstNonBlankField(obj, "director", "directors")
+                    val desc = buildString {
+                        append(baseDesc)
+                        if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
+                            append("\nDirector: ").append(director)
+                        }
+                        if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
+                            append("\nCast: ").append(actors)
+                        }
+                    }
                     val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
                     val rating = obj.optString("rating_imdb").takeIf { it.isNotBlank() && it != "0" }
                         ?.let { "IMDb $it" } ?: if (censored) "18+" else "HD"
@@ -1025,8 +1036,19 @@ class StalkerPortalClient {
                     val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
                     val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
                     val year = obj.optString("year").trim()
-                    val desc = obj.optString("description").trim()
+                    val baseDesc = obj.optString("description").trim()
                         .ifBlank { "TV Series from Stalker Portal ($group). Open to load all seasons & episodes." }
+                    val actors = firstNonBlankField(obj, "actors", "cast", "starring")
+                    val director = firstNonBlankField(obj, "director", "directors")
+                    val desc = buildString {
+                        append(baseDesc)
+                        if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
+                            append("\nDirector: ").append(director)
+                        }
+                        if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
+                            append("\nCast: ").append(actors)
+                        }
+                    }
                     val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
 
                     parsed.add(

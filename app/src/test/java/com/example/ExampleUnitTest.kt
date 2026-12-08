@@ -335,14 +335,22 @@ class ExampleUnitTest {
         val movieCfg = StreamPlayerEngine.bufferConfigFor(ContentType.MOVIE)
         val seriesCfg = StreamPlayerEngine.bufferConfigFor(ContentType.SERIES)
 
-        // Deep lag-free buffers: VOD buffers deeper than Live TV, both have generous target bytes & back-buffer
-        assertTrue(liveCfg.minBufferMs >= 30_000)
-        assertTrue(liveCfg.maxBufferMs >= 60_000)
-        assertTrue(liveCfg.targetBufferBytes >= 48 * 1024 * 1024)
-        assertTrue(movieCfg.minBufferMs >= 60_000)
-        assertTrue(movieCfg.maxBufferMs >= 120_000)
-        assertTrue(movieCfg.backBufferMs >= 30_000)
+        // Responsive, lag-free buffers: VOD buffers deeper than Live TV with fast post-seek recovery & back-buffer
+        assertTrue(liveCfg.minBufferMs >= 20_000)
+        assertTrue(liveCfg.maxBufferMs >= 45_000)
+        assertTrue(liveCfg.targetBufferBytes >= 32 * 1024 * 1024)
+        assertTrue(movieCfg.minBufferMs >= 30_000)
+        assertTrue(movieCfg.maxBufferMs >= 60_000)
+        assertTrue(movieCfg.bufferForPlaybackAfterRebufferMs <= 2_500)
+        assertTrue(movieCfg.backBufferMs >= 20_000)
         assertEquals(movieCfg, seriesCfg)
+
+        // Safe VOD seek clamping prevents EOF stalls/hangs
+        assertEquals(0L, StreamPlayerEngine.clampVodSeekTarget(-15_000L, 120_000L))
+        assertEquals(45_000L, StreamPlayerEngine.clampVodSeekTarget(45_000L, 120_000L))
+        assertEquals(118_500L, StreamPlayerEngine.clampVodSeekTarget(120_000L, 120_000L))
+        assertEquals(118_500L, StreamPlayerEngine.clampVodSeekTarget(150_000L, 120_000L))
+        assertEquals(30_000L, StreamPlayerEngine.clampVodSeekTarget(30_000L, 0L))
 
         // Accurate MIME inference for HLS, query-param IPTV HLS, DASH, and extensionless/TS streams
         assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("https://cdn.example.com/live/ch1.m3u8?token=abc"))
@@ -398,10 +406,141 @@ class ExampleUnitTest {
         val raw = CredentialAutoDetector.detect(StarterCatalogM3u.SAMPLE_M3U_CONTENT) as DetectedCredentials.RawM3u
         assertTrue(raw.estimatedEntries > 1)
 
-        // 6. Incomplete MAC-only text returns helpful hint
-        val incomplete = CredentialAutoDetector.detect("MAC: 00:1A:79:99:88:77") as DetectedCredentials.Incomplete
+        // 6. Incomplete MAC-only text returns helpful hint and preserves advanced fields
+        val incomplete = CredentialAutoDetector.detect(
+            "MAC: 00:1A:79:99:88:77\nSerial Number: 3CD783AD56872\nDevice ID: AABBCCDD11223344"
+        ) as DetectedCredentials.Incomplete
         assertEquals("00:1A:79:99:88:77", incomplete.detectedMac)
+        assertEquals("3CD783AD56872", incomplete.detectedSerial)
+        assertEquals("AABBCCDD11223344", incomplete.detectedDeviceId1)
+        assertEquals("AABBCCDD11223344", incomplete.detectedDeviceId2)
+    }
+
+    @Test
+    fun credentialAutoDetector_detectsAllSerialAndDeviceIdVariations() {
+        val dev1 = "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90"
+        val dev2 = "09F8E7D6C5B4A39281706F5E4D3C2B1A09F8E7D6C5B4A39281706F5E4D3C2B1A"
+
+        // 1. JSON / quoted keys with serial_number, device_id, device_id2
+        val jsonStyle = """
+            {
+              "portal_url": "http://tv.fusion4k.cc:8080/c/",
+              "mac": "00:1A:79:AA:BB:CC",
+              "serial_number": "3CD783AD56872",
+              "device_id": "$dev1",
+              "device_id2": "$dev2"
+            }
+        """.trimIndent()
+        val jsonRes = CredentialAutoDetector.detect(jsonStyle) as DetectedCredentials.StalkerPortal
+        assertEquals("3CD783AD56872", jsonRes.serialNumber)
+        assertEquals(dev1, jsonRes.deviceId1)
+        assertEquals(dev2, jsonRes.deviceId2)
+
+        // 2. Telegram/WhatsApp emoji arrows, Serial No., S.N., and plain Device ID
+        val arrowStyle = """
+            ➤ Portal URL ➤ http://mag.example.tv:8080/stalker_portal/c/
+            ➤ MAC ➤ 00:1A:79:12:34:56
+            ➤ Serial No. ➤ 7B904C12EF34A
+            ➤ Device ID ➤ $dev1
+        """.trimIndent()
+        val arrowRes = CredentialAutoDetector.detect(arrowStyle) as DetectedCredentials.StalkerPortal
+        assertEquals("7B904C12EF34A", arrowRes.serialNumber)
+        assertEquals(dev1, arrowRes.deviceId1)
+        assertEquals(dev1, arrowRes.deviceId2)
+
+        // 3. Multi-line label on one line, value on the next line
+        val multiLine = """
+            Portal
+            http://box.provider.cc:25461/c/
+            MAC
+            00:1A:79:55:66:77
+            Serial Number
+            9F12A34B56C78
+            Device ID 1
+            $dev1
+            Device ID 2
+            $dev2
+        """.trimIndent()
+        val multiRes = CredentialAutoDetector.detect(multiLine) as DetectedCredentials.StalkerPortal
+        assertEquals("9F12A34B56C78", multiRes.serialNumber)
+        assertEquals(dev1, multiRes.deviceId1)
+        assertEquals(dev2, multiRes.deviceId2)
+
+        // 4. S.N. / Dev ID / DID2 abbreviations
+        val abbrevStyle = """
+            URL: http://stb.host.net:8080/c/
+            MAC: 00:1A:79:DE:AD:01
+            S.N.: 4E5F6A7B8C9D0
+            Dev ID: $dev1
+            DID2: $dev2
+        """.trimIndent()
+        val abbrevRes = CredentialAutoDetector.detect(abbrevStyle) as DetectedCredentials.StalkerPortal
+        assertEquals("4E5F6A7B8C9D0", abbrevRes.serialNumber)
+        assertEquals(dev1, abbrevRes.deviceId1)
+        assertEquals(dev2, abbrevRes.deviceId2)
+
+        // 5. Unlabeled raw lines (Portal + MAC + 13-char MAG serial + 64-char SHA-256 Device IDs)
+        val unlabeled = """
+            http://raw.portal.tv:8080/c/
+            00:1A:79:FE:DC:BA
+            3CD783AD56872
+            $dev1
+            $dev2
+        """.trimIndent()
+        val unlabeledRes = CredentialAutoDetector.detect(unlabeled) as DetectedCredentials.StalkerPortal
+        assertEquals("00:1A:79:FE:DC:BA", unlabeledRes.macAddress)
+        assertEquals("3CD783AD56872", unlabeledRes.serialNumber)
+        assertEquals(dev1, unlabeledRes.deviceId1)
+        assertEquals(dev2, unlabeledRes.deviceId2)
+    }
+
+    @Test
+    fun phoneCredentialSyncServer_backfillsSerialAndDeviceIdsFromSmartPaste() {
+        val server = PhoneCredentialSyncServer()
+        val latch = CountDownLatch(1)
+        var received: PhoneSyncedMacCredentials? = null
+        val dev1 = "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90"
+
+        try {
+            server.start { creds ->
+                received = creds
+                latch.countDown()
+            }
+
+            val deadline = System.currentTimeMillis() + 3000L
+            while (server.state.value.port == 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(30L)
+            }
+            val session = server.state.value
+            val token = session.pairingUrl.substringAfter("?t=")
+            val http = OkHttpClient()
+            val baseUrl = "http://127.0.0.1:${session.port}"
+
+            // Even if client already filled portal_url & mac_address, server must still backfill SN & Device IDs from smart_paste
+            val form = FormBody.Builder()
+                .add("token", token)
+                .add("portal_url", "http://tv.fusion4k.cc:8080/c/")
+                .add("mac_address", "00:1A:79:AA:BB:CC")
+                .add(
+                    "smart_paste",
+                    "Portal: http://tv.fusion4k.cc:8080/c/\nMAC: 00:1A:79:AA:BB:CC\nSerial No.: 3CD783AD56872\nDevice ID: $dev1"
+                )
+                .build()
+
+            http.newCall(Request.Builder().url("$baseUrl/submit").post(form).build()).execute().use { res ->
+                assertEquals(200, res.code)
+            }
+
+            assertTrue(latch.await(3, TimeUnit.SECONDS))
+            assertNotNull(received)
+            assertEquals("3CD783AD56872", received?.serialNumber)
+            assertEquals(dev1, received?.deviceId1)
+            assertEquals(dev1, received?.deviceId2)
+        } finally {
+            server.stop()
+        }
     }
 }
+
 
 

@@ -151,6 +151,10 @@ fun VideoPlayerScreen(
     var liveEdgeReconnectDone by remember(item.id, item.streamUrl) { mutableStateOf(false) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragPos by remember { mutableFloatStateOf(0f) }
+    var pendingSeekTargetMs by remember(item.id) { mutableStateOf<Long?>(null) }
+    var pendingSeekVersion by remember(item.id) { mutableIntStateOf(0) }
+    var lastSeekKeyEventMs by remember(item.id) { mutableLongStateOf(0L) }
+    var seekEpoch by remember(item.id) { mutableIntStateOf(0) }
 
     val resizeModes = remember {
         listOf(
@@ -184,7 +188,7 @@ fun VideoPlayerScreen(
     }
 
     val exitAndSave: () -> Unit = {
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val pos = (pendingSeekTargetMs ?: exoPlayer.currentPosition).coerceAtLeast(0L)
         val dur = exoPlayer.duration.coerceAtLeast(0L)
         onSaveProgress(item.id, pos, dur)
         onClose()
@@ -358,16 +362,17 @@ fun VideoPlayerScreen(
     }
 
     // Anti-Stall Buffering Watchdog: prevents streams from sitting on an infinite loading spinner
-    LaunchedEffect(exoPlayer, isBuffering, errorMessage) {
-        if (!isBuffering || errorMessage != null) {
+    // Paused during active scrubbing and handles backward seeks cleanly without false-positive reconnects.
+    LaunchedEffect(exoPlayer, isBuffering, errorMessage, pendingSeekTargetMs, isDraggingSlider, seekEpoch) {
+        if (!isBuffering || errorMessage != null || pendingSeekTargetMs != null || isDraggingSlider) {
             bufferingElapsedSec = 0
             return@LaunchedEffect
         }
         val bufferConfig = StreamPlayerEngine.bufferConfigFor(item.contentType)
         val timeoutSec = (bufferConfig.stallWatchdogTimeoutMs / 1000L).toInt().coerceAtLeast(8)
-        var lastObservedPos = exoPlayer.currentPosition
+        var lastObservedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
         var stalledSec = 0
-        while (isBuffering && errorMessage == null) {
+        while (isBuffering && errorMessage == null && pendingSeekTargetMs == null && !isDraggingSlider) {
             delay(1000L)
             val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
@@ -375,7 +380,7 @@ fun VideoPlayerScreen(
                 bufferingElapsedSec = 0
                 return@LaunchedEffect
             }
-            if (nowPos > lastObservedPos + 500L) {
+            if (kotlin.math.abs(nowPos - lastObservedPos) > 500L) {
                 lastObservedPos = nowPos
                 stalledSec = 0
                 bufferingElapsedSec = 0
@@ -425,14 +430,14 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Periodic progress, buffer health polling & autosave every 3 seconds
+    // Periodic progress, buffer health polling & gentle 15-second autosave (skipped while scrubbing to avoid Room thrash)
     LaunchedEffect(exoPlayer) {
         var ticks = 0
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
             bufferedPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
-            if (!isDraggingSlider) {
+            if (!isDraggingSlider && pendingSeekTargetMs == null) {
                 currentPositionMs = pos
                 if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
                     lastKnownPositionMs = pos
@@ -441,11 +446,35 @@ fun VideoPlayerScreen(
                 if (d > 0L) durationMs = d
             }
             ticks++
-            if (ticks % 6 == 0 && exoPlayer.isPlaying && currentPositionMs > 1000L) {
+            if (ticks % 30 == 0 &&
+                exoPlayer.isPlaying &&
+                !isDraggingSlider &&
+                pendingSeekTargetMs == null &&
+                item.contentType != ContentType.LIVE_TV &&
+                currentPositionMs > 1000L
+            ) {
                 onSaveProgress(item.id, currentPositionMs, durationMs)
             }
             delay(500L)
         }
+    }
+
+    // Debounced single-commit VOD seek executor: collapses rapid taps & held remote presses into ONE clean ExoPlayer seek
+    LaunchedEffect(exoPlayer, pendingSeekVersion) {
+        val target = pendingSeekTargetMs ?: return@LaunchedEffect
+        val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val exoBuf = exoPlayer.bufferedPosition.coerceAtLeast(exoPos)
+        val inMemoryWindow = target in (exoPos - 18_000L).coerceAtLeast(0L)..exoBuf
+        delay(if (inMemoryWindow) 120L else 260L)
+        val dur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+        val clamped = StreamPlayerEngine.clampVodSeekTarget(target, dur)
+        exoPlayer.seekTo(clamped)
+        currentPositionMs = clamped
+        if (clamped > 1000L) {
+            lastKnownPositionMs = clamped
+        }
+        pendingSeekTargetMs = null
+        seekEpoch++
     }
 
     // Auto-hide HUD after 4.5s (paused while Audio & Subtitles sheet is open)
@@ -458,7 +487,7 @@ fun VideoPlayerScreen(
 
     val isLive = item.contentType == ContentType.LIVE_TV || exoPlayer.isCurrentMediaItemLive
 
-    // Netflix-style progressive seek (accumulates -10s/-20s/-30s or +10s/+20s/+30s across rapid taps/presses)
+    // Netflix-style debounced progressive seek: updates preview instantly at 60fps and commits ONE seek after user pauses
     val performVodSeek: (Long) -> Unit = { deltaMs ->
         if (!isLive) {
             val side = if (deltaMs < 0L) -1 else +1
@@ -467,13 +496,12 @@ fun VideoPlayerScreen(
             seekFeedbackSide = side
             seekFeedbackTick++
 
-            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-            val targetMs = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, maxDur)
-            exoPlayer.seekTo(targetMs)
+            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
+            val basePos = pendingSeekTargetMs ?: exoPlayer.currentPosition.coerceAtLeast(0L)
+            val targetMs = StreamPlayerEngine.clampVodSeekTarget(basePos + deltaMs, maxDur)
+            pendingSeekTargetMs = targetMs
             currentPositionMs = targetMs
-            if (durationMs > 0L) {
-                onSaveProgress(item.id, targetMs, durationMs)
-            }
+            pendingSeekVersion++
         }
     }
 
@@ -563,12 +591,22 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Rewind 10s (Netflix-style progressive seek on VOD)
+                        // Rewind 10s (debounced & hold-throttled Netflix-style seek on VOD)
                         code == KeyEvent.KEYCODE_MEDIA_REWIND ||
                             (code == KeyEvent.KEYCODE_DPAD_LEFT && (!showHud || isScrubberFocused)) -> {
                             if (!isLive) {
-                                performVodSeek(-10_000L)
-                                if (showHud) hudInteractionTick++
+                                val repeat = keyEvent.nativeKeyEvent.repeatCount
+                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                if (repeat == 0 || nowMs - lastSeekKeyEventMs >= 85L) {
+                                    lastSeekKeyEventMs = nowMs
+                                    val stepMs = when {
+                                        repeat >= 12 -> 30_000L
+                                        repeat >= 5 -> 15_000L
+                                        else -> 10_000L
+                                    }
+                                    performVodSeek(-stepMs)
+                                    if (showHud) hudInteractionTick++
+                                }
                             } else {
                                 showHud = true
                                 hudInteractionTick++
@@ -576,12 +614,22 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Fast Forward 10s (Netflix-style progressive seek on VOD)
+                        // Fast Forward 10s (debounced & hold-throttled Netflix-style seek on VOD)
                         code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
                             (code == KeyEvent.KEYCODE_DPAD_RIGHT && (!showHud || isScrubberFocused)) -> {
                             if (!isLive) {
-                                performVodSeek(+10_000L)
-                                if (showHud) hudInteractionTick++
+                                val repeat = keyEvent.nativeKeyEvent.repeatCount
+                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                if (repeat == 0 || nowMs - lastSeekKeyEventMs >= 85L) {
+                                    lastSeekKeyEventMs = nowMs
+                                    val stepMs = when {
+                                        repeat >= 12 -> 30_000L
+                                        repeat >= 5 -> 15_000L
+                                        else -> 10_000L
+                                    }
+                                    performVodSeek(+stepMs)
+                                    if (showHud) hudInteractionTick++
+                                }
                             } else {
                                 showHud = true
                                 hudInteractionTick++
@@ -697,8 +745,13 @@ fun VideoPlayerScreen(
                 }
             },
             update = { view ->
-                view.player = exoPlayer
-                view.resizeMode = resizeModes[resizeModeIndex].first
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+                val desiredResize = resizeModes[resizeModeIndex].first
+                if (view.resizeMode != desiredResize) {
+                    view.resizeMode = desiredResize
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -1622,16 +1675,22 @@ fun VideoPlayerScreen(
                                 Slider(
                                     value = sliderValue,
                                     onValueChange = { fraction ->
+                                        pendingSeekTargetMs = null
                                         isDraggingSlider = true
                                         sliderDragPos = fraction
                                         hudInteractionTick++
                                     },
                                     onValueChangeFinished = {
-                                        val targetMs = (sliderDragPos * durationMs).toLong()
+                                        val rawTargetMs = (sliderDragPos * durationMs).toLong()
+                                        val targetMs = StreamPlayerEngine.clampVodSeekTarget(rawTargetMs, durationMs)
+                                        pendingSeekTargetMs = null
                                         exoPlayer.seekTo(targetMs)
                                         currentPositionMs = targetMs
+                                        if (targetMs > 1000L) {
+                                            lastKnownPositionMs = targetMs
+                                        }
                                         isDraggingSlider = false
-                                        onSaveProgress(item.id, targetMs, durationMs)
+                                        seekEpoch++
                                         hudInteractionTick++
                                     },
                                     colors = SliderDefaults.colors(

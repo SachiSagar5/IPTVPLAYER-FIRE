@@ -73,7 +73,20 @@ object M3uParser {
                     currentGroup = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: "General"
                     currentChno = attrs["tvg-chno"]?.toIntOrNull() ?: (results.size + 1)
                     currentTypeHint = attrs["tvg-type"] ?: attrs["content-type"] ?: ""
-                    currentDescription = attrs["tvg-desc"] ?: attrs["description"] ?: ""
+                    val baseDesc = attrs["tvg-desc"] ?: attrs["description"] ?: ""
+                    val castAttr = attrs["tvg-cast"] ?: attrs["cast"] ?: attrs["tvg-actors"] ?: attrs["actors"] ?: ""
+                    val directorAttr = attrs["tvg-director"] ?: attrs["director"] ?: ""
+                    currentDescription = buildString {
+                        append(baseDesc)
+                        if (directorAttr.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
+                            if (isNotBlank()) append("\n")
+                            append("Director: ").append(directorAttr)
+                        }
+                        if (castAttr.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
+                            if (isNotBlank()) append("\n")
+                            append("Cast: ").append(castAttr)
+                        }
+                    }
                     currentRating = attrs["tvg-rating"] ?: ""
                     currentTitle = displayTitle.ifBlank { attrs["tvg-name"] ?: "Channel ${results.size + 1}" }
                 }
