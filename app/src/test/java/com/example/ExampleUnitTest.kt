@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlaylistEntity
@@ -224,6 +225,33 @@ class ExampleUnitTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun kannadaPriority_sortsChannelsGroupsAndMoviesFirst() {
+        val groups = CatalogPriority.sortCategoriesKannadaFirst(
+            listOf("Action Movies", "Hindi Live", "IN | KANNADA", "Sandalwood Movies", "English News")
+        )
+        assertEquals("IN | KANNADA", groups[0])
+        assertEquals("Sandalwood Movies", groups[1])
+
+        val movies = CatalogPriority.sortItemsKannadaFirst(
+            listOf(
+                MediaItemEntity(playlistId = 1L, title = "Alpha", streamUrl = "http://a", groupTitle = "Action", contentType = ContentType.MOVIE),
+                MediaItemEntity(playlistId = 1L, title = "Kantara (Kannada)", streamUrl = "http://b", groupTitle = "Indian Movies", contentType = ContentType.MOVIE),
+                MediaItemEntity(playlistId = 1L, title = "KGF Chapter 2", streamUrl = "http://c", groupTitle = "Kannada Movies", contentType = ContentType.MOVIE),
+                MediaItemEntity(playlistId = 1L, title = "Udaya TV HD", streamUrl = "http://d", groupTitle = "India General", contentType = ContentType.LIVE_TV)
+            )
+        )
+        assertEquals("KGF Chapter 2", movies[0].title)
+        assertEquals("Kantara (Kannada)", movies[1].title)
+        assertEquals("Udaya TV HD", movies[2].title)
+        assertEquals("Alpha", movies[3].title)
+
+        // Ensure non-Kannada words containing 'kan' substring are not false positives
+        assertFalse(CatalogPriority.isKannadaText("Kansas News"))
+        assertFalse(CatalogPriority.isKannadaText("Balkan Cinema"))
+        assertTrue(CatalogPriority.isKannadaText("IN | KAN HD"))
     }
 }
 

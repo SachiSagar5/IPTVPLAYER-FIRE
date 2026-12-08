@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
@@ -81,7 +82,7 @@ fun BrowseScreen(
     }
 
     val availableCategories = remember(scopedItems) {
-        scopedItems.map { it.groupTitle }.distinct().sorted()
+        CatalogPriority.sortCategoriesKannadaFirst(scopedItems.map { it.groupTitle }.distinct())
     }
 
     val filteredItems = remember(scopedItems, uiState.selectedCategoryFilter) {

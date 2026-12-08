@@ -199,3 +199,88 @@ data class AppSettings(
             ?: profiles.firstOrNull()
             ?: defaultUserProfiles().first()
 }
+
+/**
+ * Prioritizes Kannada channels, movies, series, and category groups to appear first
+ * across Home, Live TV, Movies, Series, and Search.
+ */
+object CatalogPriority {
+    private val kannadaCodeRegex = Regex(
+        """(^|[\s|\-:/(\[_])(kan|kn|knd)($|[\s|\-:/)\]_])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val kannadaKeywords = listOf(
+        "kannada",
+        "sandalwood",
+        "karnataka",
+        "ಕನ್ನಡ",
+        "udaya",
+        "suvarna",
+        "colors kannada",
+        "zee kannada",
+        "star suvarna",
+        "tv9 kannada",
+        "public tv",
+        "public music",
+        "public movies",
+        "kasthuri",
+        "kasturi",
+        "dd chandana",
+        "chandana",
+        "sirikannada",
+        "siri kannada",
+        "chintu tv",
+        "newsfirst kannada",
+        "news18 kannada",
+        "vistara news",
+        "power tv",
+        "dighvijay"
+    )
+
+    fun isKannadaText(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        if (kannadaKeywords.any { lower.contains(it) }) return true
+        return kannadaCodeRegex.containsMatchIn(text)
+    }
+
+    fun isKannadaGroup(groupTitle: String): Boolean = isKannadaText(groupTitle)
+
+    fun isKannadaItem(item: MediaItemEntity): Boolean =
+        isKannadaText(item.groupTitle) ||
+            isKannadaText(item.title) ||
+            isKannadaText(item.seriesName) ||
+            isKannadaText(item.tvgId)
+
+    fun isKannadaSeries(series: SeriesGroup): Boolean =
+        isKannadaText(series.groupTitle) ||
+            isKannadaText(series.seriesName) ||
+            series.episodes.any { isKannadaText(it.title) }
+
+    fun itemPriorityRank(item: MediaItemEntity): Int = when {
+        isKannadaGroup(item.groupTitle) -> 0
+        isKannadaItem(item) -> 1
+        else -> 2
+    }
+
+    fun sortItemsKannadaFirst(items: List<MediaItemEntity>): List<MediaItemEntity> =
+        items.sortedBy { itemPriorityRank(it) }
+
+    fun sortCategoriesKannadaFirst(categories: List<String>): List<String> =
+        categories.sortedWith(
+            compareBy<String> { if (isKannadaGroup(it)) 0 else 1 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it }
+        )
+
+    fun sortSeriesKannadaFirst(seriesList: List<SeriesGroup>): List<SeriesGroup> =
+        seriesList.sortedWith(
+            compareBy<SeriesGroup> {
+                when {
+                    isKannadaGroup(it.groupTitle) -> 0
+                    isKannadaSeries(it) -> 1
+                    else -> 2
+                }
+            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.seriesName }
+        )
+}

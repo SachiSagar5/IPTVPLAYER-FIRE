@@ -1,5 +1,6 @@
 package com.example.data.stalker
 
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.network.AppHttpClient
@@ -678,10 +679,12 @@ class StalkerPortalClient {
         maxPages: Int
     ): List<MediaItemEntity> {
         val result = mutableListOf<MediaItemEntity>()
-        for (page in 1..maxPages) {
-            val pageItems = runCatching {
+        val seenIds = HashSet<String>()
+
+        fun parseVodPage(categoryId: String, page: Int): List<MediaItemEntity> {
+            return runCatching {
                 val url =
-                    "${session.endpointUrl}?type=vod&action=get_ordered_list&category=*&sortby=added&p=$page&JsHttpRequest=1-xml"
+                    "${session.endpointUrl}?type=vod&action=get_ordered_list&category=${urlEncode(categoryId)}&sortby=added&p=$page&JsHttpRequest=1-xml"
                 val json = executeAuthedGet(url, session)
                 val arr = extractDataArray(json)
                 val parsed = mutableListOf<MediaItemEntity>()
@@ -693,7 +696,7 @@ class StalkerPortalClient {
                     if (title.isBlank()) continue
 
                     val isSeriesFlag = obj.optInt("is_series", 0) == 1
-                    val catId = obj.optString("category_id")
+                    val catId = obj.optString("category_id").ifBlank { if (categoryId != "*") categoryId else "" }
                     val group = genres[catId]?.takeIf { it.isNotBlank() }
                         ?: if (isSeriesFlag) "Stalker Series" else "Stalker Movies"
                     val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
@@ -704,6 +707,9 @@ class StalkerPortalClient {
                     val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
                     val rating = obj.optString("rating_imdb").takeIf { it.isNotBlank() && it != "0" }
                         ?.let { "IMDb $it" } ?: if (censored) "18+" else "HD"
+
+                    val dedupeKey = itemId.ifBlank { "${title}_$group" }
+                    if (!seenIds.add(dedupeKey)) continue
 
                     if (isSeriesFlag) {
                         parsed.add(
@@ -754,7 +760,23 @@ class StalkerPortalClient {
                 }
                 parsed
             }.getOrDefault(emptyList())
+        }
 
+        // Priority 1: Fetch dedicated Kannada / Sandalwood movie categories first so they always appear at the top
+        val kannadaCatIds = genres.entries
+            .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
+            .map { it.key }
+        for (catId in kannadaCatIds.take(4)) {
+            for (page in 1..4) {
+                val pageItems = parseVodPage(catId, page)
+                result += pageItems
+                if (pageItems.size < 14) break
+            }
+        }
+
+        // Priority 2: General recent VOD movies across all categories
+        for (page in 1..maxPages) {
+            val pageItems = parseVodPage("*", page)
             result += pageItems
             if (pageItems.size < 14) break
         }

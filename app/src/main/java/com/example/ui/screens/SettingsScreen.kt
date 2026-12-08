@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -77,7 +76,6 @@ fun SettingsScreen(
     onSetOrChangePin: () -> Unit,
     onToggleKidsMode: () -> Unit,
     onToggleSessionUnlock: () -> Unit,
-    onToggleGroupLock: (String) -> Unit,
     onSelectPlayerMode: (PlayerMode) -> Unit,
     onSelectExternalPackage: (String) -> Unit,
     onExportMacPortalToM3u: (
@@ -602,56 +600,6 @@ fun SettingsScreen(
                             Text(
                                 text = if (uiState.isParentalSessionUnlocked) "Re-Lock Now" else "Unlock Session",
                                 style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Category Locks from Loaded M3U
-        if (uiState.activeGroups.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Lock Specific M3U Categories",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = PureWhite
-                )
-            }
-            items(uiState.activeGroups, key = { "lock_grp_$it" }) { group ->
-                val isLocked = group in settings.lockedGroups
-                Surface(
-                    onClick = { onToggleGroupLock(group) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isLocked) NetflixCrimson.copy(alpha = 0.14f) else CharcoalSurface,
-                    border = BorderStroke(1.dp, if (isLocked) NetflixCrimson else SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = group,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = PureWhite,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isLocked) Icons.Filled.Lock else StreamFlixIcons.LockOpen,
-                                contentDescription = null,
-                                tint = if (isLocked) NetflixCrimson else MutedText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (isLocked) "LOCKED" else "OPEN",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isLocked) NetflixCrimson else SilverText
                             )
                         }
                     }

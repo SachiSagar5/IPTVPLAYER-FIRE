@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDatabase
 import com.example.data.model.AppSettings
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.ExternalPlayerInfo
 import com.example.data.model.MediaItemEntity
@@ -144,12 +145,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         repository.continueWatching,
         repository.activeGroups
     ) { playlists, items, watchlist, continueWatching, groups ->
+        val prioritizedAll = CatalogPriority.sortItemsKannadaFirst(items)
         val live = ArrayList<MediaItemEntity>()
         val movies = ArrayList<MediaItemEntity>()
         val seriesEpisodes = ArrayList<MediaItemEntity>()
-        val itemsById = HashMap<Long, MediaItemEntity>(items.size)
+        val itemsById = HashMap<Long, MediaItemEntity>(prioritizedAll.size)
 
-        for (item in items) {
+        for (item in prioritizedAll) {
             itemsById[item.id] = item
             when (item.contentType) {
                 ContentType.LIVE_TV -> live.add(item)
@@ -159,10 +161,11 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
         val seriesGroups = buildSeriesGroups(seriesEpisodes)
         val seriesByName = seriesGroups.associateBy { it.seriesName }
+        val prioritizedGroups = CatalogPriority.sortCategoriesKannadaFirst(groups)
 
         CatalogSnapshot(
             playlists = playlists,
-            allItems = items,
+            allItems = prioritizedAll,
             liveItems = live,
             movieItems = movies,
             seriesGroups = seriesGroups,
@@ -170,7 +173,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             seriesByName = seriesByName,
             watchlist = watchlist,
             continueWatching = continueWatching,
-            groups = groups
+            groups = prioritizedGroups
         )
     }.flowOn(Dispatchers.Default)
 
@@ -1125,26 +1128,27 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun buildSeriesGroups(episodes: List<MediaItemEntity>): List<SeriesGroup> {
-        return episodes
-            .groupBy { it.seriesName.ifBlank { it.title } }
-            .map { (name, eps) ->
-                val sorted = eps.sortedWith(compareBy<MediaItemEntity> { it.seasonNumber }.thenBy { it.episodeNumber })
-                val first = sorted.first()
-                SeriesGroup(
-                    seriesName = name,
-                    groupTitle = first.groupTitle,
-                    posterUrl = sorted.firstOrNull { it.logoUrl.isNotBlank() }?.logoUrl ?: "",
-                    year = first.year,
-                    ratingLabel = first.ratingLabel,
-                    description = first.description,
-                    isAdult = sorted.any { it.isAdult },
-                    isInWatchlist = sorted.any { it.isInWatchlist },
-                    playlistId = first.playlistId,
-                    stalkerSeriesId = first.stalkerMovieId,
-                    episodes = sorted
-                )
-            }
-            .sortedBy { it.seriesName }
+        return CatalogPriority.sortSeriesKannadaFirst(
+            episodes
+                .groupBy { it.seriesName.ifBlank { it.title } }
+                .map { (name, eps) ->
+                    val sorted = eps.sortedWith(compareBy<MediaItemEntity> { it.seasonNumber }.thenBy { it.episodeNumber })
+                    val first = sorted.first()
+                    SeriesGroup(
+                        seriesName = name,
+                        groupTitle = first.groupTitle,
+                        posterUrl = sorted.firstOrNull { it.logoUrl.isNotBlank() }?.logoUrl ?: "",
+                        year = first.year,
+                        ratingLabel = first.ratingLabel,
+                        description = first.description,
+                        isAdult = sorted.any { it.isAdult },
+                        isInWatchlist = sorted.any { it.isInWatchlist },
+                        playlistId = first.playlistId,
+                        stalkerSeriesId = first.stalkerMovieId,
+                        episodes = sorted
+                    )
+                }
+        )
     }
 
     private data class CatalogSnapshot(

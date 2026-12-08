@@ -380,7 +380,6 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onSetOrChangePin = viewModel::startSetPinFlow,
                                     onToggleKidsMode = viewModel::requestToggleKidsMode,
                                     onToggleSessionUnlock = viewModel::requestUnlockOrRelockSession,
-                                    onToggleGroupLock = viewModel::requestToggleGroupLock,
                                     onSelectPlayerMode = viewModel::setPlayerMode,
                                     onSelectExternalPackage = viewModel::setPreferredExternalPackage,
                                     onExportMacPortalToM3u = viewModel::exportMacPortalToM3u,
