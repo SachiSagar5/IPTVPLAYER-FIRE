@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
@@ -77,7 +78,9 @@ fun BrowseScreen(
     onToggleWatchlist: (MediaItemEntity) -> Unit,
     onOpenPlaylists: () -> Unit,
     onToggleUnlockSession: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    screenHeight: Dp = 540.dp,
+    topOverlay: (@Composable () -> Unit)? = null
 ) {
     val destination = uiState.currentDestination
 
@@ -105,10 +108,13 @@ fun BrowseScreen(
     }
 
     if (uiState.allItems.isEmpty()) {
-        EmptyCatalogView(
-            onOpenPlaylists = onOpenPlaylists,
-            modifier = modifier
-        )
+        Column(modifier = modifier.fillMaxSize()) {
+            topOverlay?.invoke()
+            EmptyCatalogView(
+                onOpenPlaylists = onOpenPlaylists,
+                modifier = Modifier.weight(1f)
+            )
+        }
         return
     }
 
@@ -133,6 +139,37 @@ fun BrowseScreen(
             AppDestination.MOVIES -> uiState.continueWatchingMovies
             AppDestination.SERIES -> uiState.continueWatchingSeries
             else -> emptyList()
+        }
+    }
+
+    val spotlightPreviews = remember(
+        continueWatchingForTab,
+        filteredItems,
+        filteredSeries,
+        destination
+    ) {
+        when {
+            continueWatchingForTab.size >= 2 -> continueWatchingForTab.take(3)
+            destination == AppDestination.SERIES -> filteredSeries.map { it.primaryEpisode }.take(3)
+            else -> filteredItems.distinctBy { it.id }.take(3)
+        }
+    }
+
+    val spotlightLabel = remember(continueWatchingForTab.size, destination) {
+        when {
+            continueWatchingForTab.size >= 2 -> "Continue Watching"
+            destination == AppDestination.LIVE_TV -> "Live Spotlight"
+            destination == AppDestination.MOVIES -> "Featured Movies"
+            destination == AppDestination.SERIES -> "Featured Series"
+            else -> "Featured"
+        }
+    }
+
+    val heroHeight = remember(isWideScreen, screenHeight) {
+        if (isWideScreen) {
+            (screenHeight - 40.dp).coerceIn(390.dp, 540.dp)
+        } else {
+            470.dp
         }
     }
 
@@ -230,12 +267,24 @@ fun BrowseScreen(
             }
         }
 
-        // Full-Bleed Netflix Hero Billboard
+        // Full-Bleed Crimson-Framed Cinematic Hero Stage
         item(key = "hero_billboard") {
             NetflixHeroBillboard(
                 item = heroItem,
                 isLocked = isItemLocked(heroItem),
                 isWideScreen = isWideScreen,
+                heroHeight = heroHeight,
+                spotlightPreviews = spotlightPreviews,
+                spotlightLabel = spotlightLabel,
+                onPreviewFocused = { preview -> onCardFocused(preview) },
+                onPreviewClick = { preview ->
+                    if (preview.contentType == ContentType.LIVE_TV) {
+                        onPlayClick(preview)
+                    } else {
+                        onMediaClick(preview)
+                    }
+                },
+                topOverlay = topOverlay,
                 onPlay = { onPlayClick(heroItem) },
                 onToggleWatchlist = { onToggleWatchlist(heroItem) },
                 onOpenDetails = { onInfoClick(heroItem) },

@@ -98,7 +98,8 @@ fun fallbackDrawableFor(type: ContentType, seed: Int = 0): Int = when (type) {
 fun StreamFlixWordmark(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
-    mini: Boolean = false
+    mini: Boolean = false,
+    textOnly: Boolean = false
 ) {
     val badgeSize = when {
         mini -> 24.dp
@@ -115,30 +116,40 @@ fun StreamFlixWordmark(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (mini) 6.dp else 8.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(badgeSize)
-                .clip(RoundedCornerShape(if (mini) 5.dp else 6.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(NetflixCrimson, Color(0xFF8B0008))
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "S",
-                fontFamily = BebasDisplayFamily,
-                fontSize = badgeFontSize,
-                color = PureWhite
-            )
+        if (!textOnly) {
+            Box(
+                modifier = Modifier
+                    .size(badgeSize)
+                    .clip(RoundedCornerShape(if (mini) 5.dp else 6.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(NetflixCrimson, Color(0xFF8B0008))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "S",
+                    fontFamily = BebasDisplayFamily,
+                    fontSize = badgeFontSize,
+                    color = PureWhite
+                )
+            }
         }
         if (!compact) {
             Text(
                 text = "STREAMFLIX",
                 fontFamily = BebasDisplayFamily,
-                fontSize = if (mini) 19.sp else 26.sp,
-                letterSpacing = if (mini) 1.4.sp else 2.sp,
+                fontSize = when {
+                    textOnly -> 24.sp
+                    mini -> 19.sp
+                    else -> 26.sp
+                },
+                letterSpacing = when {
+                    textOnly -> 2.2.sp
+                    mini -> 1.4.sp
+                    else -> 2.sp
+                },
                 color = NetflixCrimson
             )
         }
@@ -222,306 +233,582 @@ fun NetflixHeroBillboard(
     onToggleWatchlist: () -> Unit,
     onOpenDetails: () -> Unit,
     onLaunchExternal: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    heroHeight: Dp = if (isWideScreen) 480.dp else 460.dp,
+    spotlightPreviews: List<MediaItemEntity> = emptyList(),
+    spotlightLabel: String = "Featured",
+    onPreviewFocused: (MediaItemEntity) -> Unit = {},
+    onPreviewClick: (MediaItemEntity) -> Unit = {},
+    topOverlay: (@Composable () -> Unit)? = null
 ) {
-    val heroHeight = if (isWideScreen) 420.dp else 460.dp
+    val frameShape = RoundedCornerShape(if (isWideScreen) 14.dp else 0.dp)
+    val crimsonFrameBrush = remember {
+        Brush.linearGradient(
+            colorStops = arrayOf(
+                0.0f to Color(0xFF2B1216),
+                0.28f to Color(0xFF1A0E12),
+                0.55f to NetflixCrimson.copy(alpha = 0.85f),
+                0.76f to Color(0xFF280B10),
+                1.0f to NetflixCrimson
+            )
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
-            .background(ObsidianBlack)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0A0B12), ObsidianBlack)
+                )
+            )
+            .padding(
+                horizontal = if (isWideScreen) 14.dp else 0.dp,
+                vertical = if (isWideScreen) 10.dp else 0.dp
+            )
     ) {
-        // Silky Netflix Crossfade + Subtle Cinema Zoom on Spotlight Change
-        AnimatedContent(
-            targetState = item,
-            transitionSpec = { NetflixSmoothMotion.heroCrossfadeSpec() },
-            contentKey = { "${it.id}_${it.streamUrl}" },
-            label = "hero_spotlight_crossfade",
-            modifier = Modifier.fillMaxSize()
-        ) { targetItem ->
-            val displayTitle = if (targetItem.contentType == ContentType.SERIES && targetItem.seriesName.isNotBlank()) {
-                targetItem.seriesName
-            } else {
-                targetItem.title
-            }
-            Box(modifier = Modifier.fillMaxSize()) {
-                ArtworkImage(
-                    url = targetItem.logoUrl,
-                    fallbackRes = if (targetItem.contentType == ContentType.LIVE_TV) {
-                        R.drawable.img_live_broadcast_1796656207098
-                    } else {
-                        R.drawable.img_hero_cinema_1796656206437
-                    },
-                    contentDescription = displayTitle,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-
-                // Cinematic bottom-to-top Netflix scrim
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to ObsidianBlack.copy(alpha = 0.60f),
-                                    0.25f to Color.Transparent,
-                                    0.58f to ObsidianBlack.copy(alpha = 0.65f),
-                                    0.86f to ObsidianBlack.copy(alpha = 0.94f),
-                                    1.0f to ObsidianBlack
-                                )
-                            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeight)
+                .clip(frameShape)
+                .then(
+                    if (isWideScreen) {
+                        Modifier.border(
+                            width = 1.8.dp,
+                            brush = crimsonFrameBrush,
+                            shape = frameShape
                         )
+                    } else {
+                        Modifier
+                    }
                 )
+                .background(ObsidianBlack)
+        ) {
+            // 1. Full-Bleed Artwork Backdrop with Smooth Crossfade
+            AnimatedContent(
+                targetState = item,
+                transitionSpec = { NetflixSmoothMotion.heroCrossfadeSpec() },
+                contentKey = { "${it.id}_${it.streamUrl}" },
+                label = "hero_spotlight_crossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { targetItem ->
+                val targetTitle = if (targetItem.contentType == ContentType.SERIES && targetItem.seriesName.isNotBlank()) {
+                    targetItem.seriesName
+                } else {
+                    targetItem.title
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ArtworkImage(
+                        url = targetItem.logoUrl,
+                        fallbackRes = if (targetItem.contentType == ContentType.LIVE_TV) {
+                            R.drawable.img_live_broadcast_1796656207098
+                        } else {
+                            R.drawable.img_hero_cinema_1796656206437
+                        },
+                        contentDescription = targetTitle,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
 
-                // Left-to-right scrim on wide TV screens
-                if (isWideScreen) {
+                    // Top subtle scrim for floating navigation legibility
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
-                                Brush.horizontalGradient(
+                                Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.0f to ObsidianBlack.copy(alpha = 0.92f),
-                                        0.46f to ObsidianBlack.copy(alpha = 0.50f),
-                                        0.80f to Color.Transparent
+                                        0.0f to Color(0xFF05060A).copy(alpha = 0.62f),
+                                        0.20f to Color.Transparent,
+                                        0.68f to Color.Transparent,
+                                        0.90f to ObsidianBlack.copy(alpha = 0.78f),
+                                        1.0f to ObsidianBlack.copy(alpha = 0.94f)
                                     )
                                 )
                             )
                     )
-                }
-            }
-        }
 
-        val displayTitle = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
-            item.seriesName
-        } else {
-            item.title
-        }
-
-        Column(
-            modifier = Modifier
-                .align(if (isWideScreen) Alignment.BottomStart else Alignment.BottomCenter)
-                .fillMaxWidth(if (isWideScreen) 0.62f else 1f)
-                .padding(horizontal = if (isWideScreen) 32.dp else 20.dp, vertical = 20.dp),
-            horizontalAlignment = if (isWideScreen) Alignment.Start else Alignment.CenterHorizontally
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "S",
-                    fontFamily = BebasDisplayFamily,
-                    fontSize = 20.sp,
-                    color = NetflixCrimson
-                )
-                Text(
-                    text = when (item.contentType) {
-                        ContentType.LIVE_TV -> "LIVE BROADCAST"
-                        ContentType.MOVIE -> "FEATURE FILM"
-                        ContentType.SERIES -> "ORIGINAL SERIES"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SilverText,
-                    letterSpacing = 2.5.sp
-                )
-                if (item.contentType == ContentType.LIVE_TV) {
-                    Surface(color = LivePulseRed, shape = RoundedCornerShape(4.dp)) {
-                        Text(
-                            text = "LIVE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    // Right-side dark editorial vignette on wide/TV (keeps left artwork vivid & open)
+                    if (isWideScreen) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            0.34f to ObsidianBlack.copy(alpha = 0.14f),
+                                            0.54f to ObsidianBlack.copy(alpha = 0.76f),
+                                            0.76f to Color(0xFF050508).copy(alpha = 0.93f),
+                                            1.0f to Color(0xFF040407)
+                                        )
+                                    )
+                                )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            0.35f to ObsidianBlack.copy(alpha = 0.35f),
+                                            0.68f to ObsidianBlack.copy(alpha = 0.86f),
+                                            1.0f to ObsidianBlack
+                                        )
+                                    )
+                                )
                         )
                     }
                 }
-                if (item.isStalkerDynamicLink) {
-                    Surface(
-                        color = HighCardSurface.copy(alpha = 0.9f),
-                        shape = RoundedCornerShape(4.dp),
-                        border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.6f))
+            }
+
+            // 2. Floating Top Navigation Bar Slot (inside hero frame)
+            if (topOverlay != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .zIndex(4f)
+                ) {
+                    topOverlay()
+                }
+            }
+
+            val displayTitle = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+                item.seriesName
+            } else {
+                item.title
+            }
+
+            val titleLetterSpacing = when {
+                displayTitle.length <= 10 -> 8.sp
+                displayTitle.length <= 18 -> 3.5.sp
+                else -> 1.2.sp
+            }
+            val titleFontSize = when {
+                !isWideScreen -> if (displayTitle.length <= 14) 30.sp else 23.sp
+                displayTitle.length <= 10 -> 44.sp
+                displayTitle.length <= 20 -> 34.sp
+                else -> 26.sp
+            }
+
+            val metadataLine = remember(item) {
+                buildList {
+                    if (item.contentType == ContentType.LIVE_TV) {
+                        add("LIVE")
+                    } else if (item.year.isNotBlank()) {
+                        add(item.year)
+                    }
+                    if (item.groupTitle.isNotBlank()) {
+                        add(item.groupTitle)
+                    }
+                    if (item.ratingLabel.isNotBlank()) {
+                        add(item.ratingLabel)
+                    }
+                    if (item.durationMs > 0L) {
+                        val mins = (item.durationMs / 60_000L).toInt()
+                        if (mins >= 60) {
+                            val hrs = mins / 60
+                            val rem = mins % 60
+                            add(if (rem > 0) "${hrs}h ${rem}m" else "${hrs} hours")
+                        } else if (mins > 0) {
+                            add("${mins} min")
+                        }
+                    }
+                }.joinToString("  ·  ")
+            }
+
+            val ctaTopLine = when {
+                isLocked -> "Unlock"
+                item.lastPositionMs > 0L -> "Resume"
+                else -> "Watch"
+            }
+            val ctaBottomLine = when {
+                isLocked -> "& Play"
+                item.contentType == ContentType.LIVE_TV -> "Live TV"
+                item.contentType == ContentType.SERIES -> "the Series"
+                else -> "the Movie"
+            }
+
+            if (isWideScreen) {
+                // 3A. Wide / TV Right-Side Editorial Stack (mirrors reference Mulan layout)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxWidth(0.47f)
+                        .padding(
+                            top = if (topOverlay != null) 46.dp else 18.dp,
+                            end = 36.dp,
+                            bottom = 22.dp
+                        ),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    // Wide-tracked uppercase display title with subtle crimson accent bar
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "STALKER",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = displayTitle.uppercase(),
+                            fontSize = titleFontSize,
+                            lineHeight = titleFontSize * 1.08f,
+                            letterSpacing = titleLetterSpacing,
+                            fontWeight = FontWeight.ExtraBold,
                             color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = item.description.ifBlank {
+                            "Stream ${displayTitle} in crisp HD with instant playback and multi-audio support on StreamFlix."
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        ),
+                        color = PureWhite.copy(alpha = 0.82f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (item.contentType == ContentType.LIVE_TV) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(LivePulseRed)
+                            )
+                        }
+                        Text(
+                            text = metadataLine,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = PureWhite.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Iconic Glowing Circular Crimson Play CTA + Minimal Glass Utility Icons
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        HeroCirclePlayCta(
+                            topLine = ctaTopLine,
+                            bottomLine = ctaBottomLine,
+                            isLocked = isLocked,
+                            onClick = onPlay,
+                            modifier = Modifier.testTag("hero_play_button")
+                        )
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
+                        HeroCircleIconAction(
+                            icon = if (item.isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
+                            contentDescription = if (item.isInWatchlist) "In My List" else "Add to My List",
+                            isActive = item.isInWatchlist,
+                            onClick = onToggleWatchlist,
+                            modifier = Modifier.testTag("hero_watchlist_button")
+                        )
+
+                        HeroCircleIconAction(
+                            icon = StreamFlixIcons.OpenInNew,
+                            contentDescription = "Open in external player",
+                            onClick = onLaunchExternal,
+                            modifier = Modifier.testTag("hero_external_button")
+                        )
+
+                        HeroCircleIconAction(
+                            icon = Icons.Filled.Info,
+                            contentDescription = "More information",
+                            onClick = onOpenDetails,
+                            modifier = Modifier.testTag("hero_info_button")
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = displayTitle.uppercase(),
-                style = if (isWideScreen) MaterialTheme.typography.displayLarge else MaterialTheme.typography.displayMedium,
-                color = PureWhite,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "98% Match",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MatchGreen
-                )
-                if (item.year.isNotBlank()) {
-                    Text(text = item.year, style = MaterialTheme.typography.labelMedium, color = SilverText)
+                // 3B. Bottom-Left Spotlight Preview Thumbnails Strip (like "Trailers" in reference)
+                if (spotlightPreviews.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(0.50f)
+                            .padding(start = 28.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            spotlightPreviews.take(3).forEach { preview ->
+                                HeroPreviewThumbCard(
+                                    item = preview,
+                                    isActive = preview.id == item.id,
+                                    width = 108.dp,
+                                    height = 60.dp,
+                                    onFocused = { onPreviewFocused(preview) },
+                                    onClick = { onPreviewClick(preview) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = spotlightLabel,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.4.sp
+                            ),
+                            color = PureWhite.copy(alpha = 0.92f)
+                        )
+                    }
                 }
-                Surface(
-                    color = HighCardSurface.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(4.dp),
-                    border = BorderStroke(1.dp, SubtleBorder)
+            } else {
+                // 3C. Phone / Compact Adaptive Layout in the same Editorial Style
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = item.ratingLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = displayTitle.uppercase(),
+                        fontSize = titleFontSize,
+                        lineHeight = titleFontSize * 1.08f,
+                        letterSpacing = titleLetterSpacing,
+                        fontWeight = FontWeight.ExtraBold,
                         color = PureWhite,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+
+                    Text(
+                        text = item.description.ifBlank {
+                            "Stream ${displayTitle} in crisp HD with multi-audio support."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite.copy(alpha = 0.82f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (item.contentType == ContentType.LIVE_TV) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(LivePulseRed)
+                            )
+                        }
+                        Text(
+                            text = metadataLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PureWhite.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HeroCirclePlayCta(
+                            topLine = ctaTopLine,
+                            bottomLine = ctaBottomLine,
+                            isLocked = isLocked,
+                            onClick = onPlay,
+                            modifier = Modifier.testTag("hero_play_button")
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        HeroCircleIconAction(
+                            icon = if (item.isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
+                            contentDescription = if (item.isInWatchlist) "In My List" else "Add to My List",
+                            isActive = item.isInWatchlist,
+                            onClick = onToggleWatchlist,
+                            modifier = Modifier.testTag("hero_watchlist_button")
+                        )
+
+                        HeroCircleIconAction(
+                            icon = StreamFlixIcons.OpenInNew,
+                            contentDescription = "Open in external player",
+                            onClick = onLaunchExternal,
+                            modifier = Modifier.testTag("hero_external_button")
+                        )
+
+                        HeroCircleIconAction(
+                            icon = Icons.Filled.Info,
+                            contentDescription = "More information",
+                            onClick = onOpenDetails,
+                            modifier = Modifier.testTag("hero_info_button")
+                        )
+                    }
+
+                    if (spotlightPreviews.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            spotlightPreviews.take(3).forEach { preview ->
+                                HeroPreviewThumbCard(
+                                    item = preview,
+                                    isActive = preview.id == item.id,
+                                    width = 96.dp,
+                                    height = 54.dp,
+                                    onFocused = { onPreviewFocused(preview) },
+                                    onClick = { onPreviewClick(preview) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = spotlightLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = PureWhite.copy(alpha = 0.88f)
+                        )
+                    }
                 }
-                Text(
-                    text = item.groupTitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SilverText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = item.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = SilverText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HeroFocusButton(
-                    text = if (isLocked) "Unlock & Play" else if (item.lastPositionMs > 0L) "Resume" else "Play",
-                    icon = if (isLocked) Icons.Filled.Lock else Icons.Filled.PlayArrow,
-                    isPrimary = true,
-                    onClick = onPlay,
-                    modifier = Modifier.testTag("hero_play_button")
-                )
-
-                HeroFocusButton(
-                    text = "My List",
-                    icon = if (item.isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
-                    isPrimary = false,
-                    onClick = onToggleWatchlist,
-                    modifier = Modifier.testTag("hero_watchlist_button")
-                )
-
-                HeroIconActionButton(
-                    icon = StreamFlixIcons.OpenInNew,
-                    contentDescription = "Open in external player",
-                    onClick = onLaunchExternal,
-                    modifier = Modifier.testTag("hero_external_button")
-                )
-
-                HeroIconActionButton(
-                    icon = Icons.Filled.Info,
-                    contentDescription = "More information",
-                    onClick = onOpenDetails,
-                    modifier = Modifier.testTag("hero_info_button")
-                )
             }
         }
     }
 }
 
 @Composable
-private fun HeroFocusButton(
-    text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    isPrimary: Boolean,
+private fun HeroCirclePlayCta(
+    topLine: String,
+    bottomLine: String,
+    isLocked: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.09f else 1f,
+        targetValue = if (focused) 1.08f else 1f,
         animationSpec = NetflixSmoothMotion.bounceSpring(),
-        label = "hero_btn_scale"
+        label = "hero_play_cta_scale"
     )
     val elev by animateDpAsState(
-        targetValue = if (focused) 14.dp else 0.dp,
+        targetValue = if (focused) 16.dp else 6.dp,
         animationSpec = NetflixSmoothMotion.focusSpring(),
-        label = "hero_btn_elev"
+        label = "hero_play_cta_elev"
     )
 
-    Button(
+    Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (isPrimary) PureWhite else HighCardSurface.copy(alpha = 0.88f),
-            contentColor = if (isPrimary) ObsidianBlack else PureWhite
-        ),
-        border = if (focused) BorderStroke(2.5.dp, if (isPrimary) NetflixCrimson else PureWhite) else null,
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(999.dp),
+        color = if (focused) PureWhite.copy(alpha = 0.14f) else Color.Transparent,
+        border = if (focused) BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.85f)) else null,
         modifier = modifier
             .zIndex(if (focused) 3f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                shadowElevation = elev.toPx()
-                spotShadowColor = NetflixCrimson
             }
-            .minimumInteractiveComponentSize()
             .onFocusChanged { focused = it.isFocused }
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge
-        )
+        Row(
+            modifier = Modifier.padding(end = 12.dp, top = 3.dp, bottom = 3.dp, start = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .graphicsLayer {
+                        shadowElevation = elev.toPx()
+                        shape = CircleShape
+                        clip = false
+                        spotShadowColor = NetflixCrimson
+                        ambientShadowColor = NetflixCrimson
+                    }
+                    .clip(CircleShape)
+                    .background(NetflixCrimson)
+                    .border(
+                        width = if (focused) 2.dp else 0.dp,
+                        color = if (focused) PureWhite else Color.Transparent,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.PlayArrow,
+                    contentDescription = "$topLine $bottomLine",
+                    tint = PureWhite,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = topLine,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    ),
+                    color = PureWhite
+                )
+                Text(
+                    text = bottomLine,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp
+                    ),
+                    color = PureWhite.copy(alpha = 0.86f)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun HeroIconActionButton(
+private fun HeroCircleIconAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isActive: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused) 1.14f else 1f,
         animationSpec = NetflixSmoothMotion.bounceSpring(),
-        label = "hero_icon_scale"
+        label = "hero_circle_icon_scale"
     )
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        color = if (focused) NetflixCrimson else HighCardSurface.copy(alpha = 0.85f),
+        shape = CircleShape,
+        color = when {
+            focused -> NetflixCrimson
+            isActive -> PureWhite.copy(alpha = 0.22f)
+            else -> ObsidianBlack.copy(alpha = 0.45f)
+        },
         border = BorderStroke(
-            width = if (focused) 2.5.dp else 1.dp,
-            color = if (focused) PureWhite else SubtleBorder
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) PureWhite else PureWhite.copy(alpha = 0.28f)
         ),
         modifier = modifier
             .zIndex(if (focused) 3f else 0f)
@@ -529,7 +816,7 @@ private fun HeroIconActionButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .size(44.dp)
+            .size(38.dp)
             .onFocusChanged { focused = it.isFocused }
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -537,7 +824,83 @@ private fun HeroIconActionButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = PureWhite,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroPreviewThumbCard(
+    item: MediaItemEntity,
+    isActive: Boolean,
+    width: Dp,
+    height: Dp,
+    onFocused: () -> Unit,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.08f else 1f,
+        animationSpec = NetflixSmoothMotion.bounceSpring(),
+        label = "hero_thumb_scale"
+    )
+    val thumbShape = RoundedCornerShape(8.dp)
+
+    Surface(
+        onClick = onClick,
+        shape = thumbShape,
+        color = ElevatedCardSurface,
+        border = BorderStroke(
+            width = if (focused) 2.dp else if (isActive) 1.5.dp else 1.dp,
+            color = when {
+                focused -> PureWhite
+                isActive -> NetflixCrimson
+                else -> PureWhite.copy(alpha = 0.18f)
+            }
+        ),
+        modifier = Modifier
+            .size(width = width, height = height)
+            .zIndex(if (focused) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkImage(
+                url = item.logoUrl,
+                fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, ObsidianBlack.copy(alpha = 0.65f))
+                        )
+                    )
+            )
+            Text(
+                text = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+                    item.seriesName
+                } else {
+                    item.title
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = PureWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             )
         }
     }

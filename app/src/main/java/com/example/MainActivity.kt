@@ -276,68 +276,84 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 }
             }
         ) { innerPadding ->
-            Row(
+            val isDashboardDestination = uiState.currentDestination == AppDestination.HOME ||
+                uiState.currentDestination == AppDestination.LIVE_TV ||
+                uiState.currentDestination == AppDestination.MOVIES ||
+                uiState.currentDestination == AppDestination.SERIES
+
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
-                // Smoothly Expanding, Screen-Adaptive Netflix Fire TV Left Navigation Rail
-                if (isWideScreen) {
-                    NetflixExpandingTvRail(
+                if (!isWideScreen) {
+                    NetflixTopBar(
                         currentDestination = uiState.currentDestination,
                         activeProfile = uiState.settings.activeProfile,
-                        availableWidth = screenWidth,
-                        availableHeight = screenHeight,
-                        onOpenProfiles = viewModel::openProfilePicker,
-                        onSelectDestination = viewModel::navigateTo
+                        onLogoClick = { viewModel.navigateTo(AppDestination.HOME) },
+                        onProfileClick = viewModel::openProfilePicker,
+                        onSearchClick = { viewModel.navigateTo(AppDestination.SEARCH) },
+                        onPlaylistsClick = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                        onSettingsClick = { viewModel.navigateTo(AppDestination.SETTINGS) }
                     )
+                } else if (!isDashboardDestination) {
+                    // Docked sleek top nav bar for non-dashboard screens (My List, Search, Sources, Settings)
+                    NetflixDashboardTopBar(
+                        currentDestination = uiState.currentDestination,
+                        activeProfile = uiState.settings.activeProfile,
+                        isFloatingOverHero = false,
+                        onSelectDestination = viewModel::navigateTo,
+                        onOpenProfiles = viewModel::openProfilePicker
+                    )
+                } else {
+                    Spacer(modifier = Modifier.statusBarsPadding())
                 }
 
-                // Primary Content Column with silky Netflix screen transitions
-                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (!isWideScreen) {
-                        NetflixTopBar(
-                            currentDestination = uiState.currentDestination,
-                            activeProfile = uiState.settings.activeProfile,
-                            onLogoClick = { viewModel.navigateTo(AppDestination.HOME) },
-                            onProfileClick = viewModel::openProfilePicker,
-                            onSearchClick = { viewModel.navigateTo(AppDestination.SEARCH) },
-                            onPlaylistsClick = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
-                            onSettingsClick = { viewModel.navigateTo(AppDestination.SETTINGS) }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.statusBarsPadding())
-                    }
-
-                    AnimatedContent(
-                        targetState = uiState.currentDestination,
-                        transitionSpec = { NetflixSmoothMotion.screenTransitionSpec() },
-                        label = "destination_transition",
-                        modifier = Modifier.fillMaxSize()
-                    ) { destination ->
-                        when (destination) {
-                            AppDestination.HOME,
-                            AppDestination.LIVE_TV,
-                            AppDestination.MOVIES,
-                            AppDestination.SERIES -> {
-                                BrowseScreen(
-                                    uiState = uiState.copy(currentDestination = destination),
-                                    isWideScreen = isWideScreen,
-                                    isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
-                                    isSeriesLocked = { series -> viewModel.isSeriesLocked(series, uiState) },
-                                    onCardFocused = viewModel::onCardFocusedForSpotlight,
-                                    onSelectCategory = viewModel::selectCategoryFilter,
-                                    onMediaClick = viewModel::onMediaCardClicked,
-                                    onInfoClick = viewModel::openMediaInfo,
-                                    onSeriesClick = viewModel::onSeriesClicked,
-                                    onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
-                                    onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
-                                    onToggleWatchlist = viewModel::toggleWatchlist,
-                                    onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
-                                    onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                AnimatedContent(
+                    targetState = uiState.currentDestination,
+                    transitionSpec = { NetflixSmoothMotion.screenTransitionSpec() },
+                    label = "destination_transition",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { destination ->
+                    when (destination) {
+                        AppDestination.HOME,
+                        AppDestination.LIVE_TV,
+                        AppDestination.MOVIES,
+                        AppDestination.SERIES -> {
+                            BrowseScreen(
+                                uiState = uiState.copy(currentDestination = destination),
+                                isWideScreen = isWideScreen,
+                                screenHeight = screenHeight,
+                                topOverlay = if (isWideScreen) {
+                                    {
+                                        NetflixDashboardTopBar(
+                                            currentDestination = destination,
+                                            activeProfile = uiState.settings.activeProfile,
+                                            isFloatingOverHero = true,
+                                            onSelectDestination = viewModel::navigateTo,
+                                            onOpenProfiles = viewModel::openProfilePicker
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
+                                isSeriesLocked = { series -> viewModel.isSeriesLocked(series, uiState) },
+                                onCardFocused = viewModel::onCardFocusedForSpotlight,
+                                onSelectCategory = viewModel::selectCategoryFilter,
+                                onMediaClick = viewModel::onMediaCardClicked,
+                                onInfoClick = viewModel::openMediaInfo,
+                                onSeriesClick = viewModel::onSeriesClicked,
+                                onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
+                                onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
+                                onToggleWatchlist = viewModel::toggleWatchlist,
+                                onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                                onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
 
                             AppDestination.MY_LIST -> {
                                 MyListScreen(
@@ -395,7 +411,6 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                        }
                     }
                 }
             }
@@ -554,193 +569,245 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
 }
 
 /**
- * Screen-adaptive Netflix Fire TV Left Navigation Rail:
- * Automatically adjusts rail widths, menu item row height, icon size, and spacing based on
- * the current screen width & height so items are slightly larger, crisp, and fit cleanly on
- * 720p/1080p/4K TVs and tablets alike.
+ * Minimalist Cinematic Top Navigation Bar inspired by the full-bleed showcase layout:
+ * Pure red STREAMFLIX wordmark on the left, clean horizontal text links (Home, Live TV,
+ * Movies, Series, My List, Sources) + Search, Settings, and circular Profile Avatar on the right.
  */
 @Composable
-private fun NetflixExpandingTvRail(
+private fun NetflixDashboardTopBar(
     currentDestination: AppDestination,
     activeProfile: UserProfile,
-    availableWidth: androidx.compose.ui.unit.Dp,
-    availableHeight: androidx.compose.ui.unit.Dp,
-    onOpenProfiles: () -> Unit,
-    onSelectDestination: (AppDestination) -> Unit
+    isFloatingOverHero: Boolean,
+    onSelectDestination: (AppDestination) -> Unit,
+    onOpenProfiles: () -> Unit
 ) {
-    var railHasFocus by remember { mutableStateOf(false) }
-
-    // Dynamically scale dimensions to the current viewport
-    val totalNavRows = tvRailDestinations.size + 1 // +1 for Profile Switcher row
-    val collapsedWidth = (availableWidth * 0.068f).coerceIn(60.dp, 72.dp)
-    val expandedWidth = (availableWidth * 0.21f).coerceIn(188.dp, 226.dp)
-    val verticalChromeAllowance = 72.dp
-    val usableHeight = (availableHeight - verticalChromeAllowance).coerceAtLeast(320.dp)
-    val itemSpacing = (usableHeight * 0.008f).coerceIn(3.dp, 6.dp)
-    val rowHeight = ((usableHeight / totalNavRows.toFloat()) - itemSpacing).coerceIn(38.dp, 46.dp)
-    val iconSize = (rowHeight * 0.48f).coerceIn(19.dp, 22.dp)
-    val avatarSize = (rowHeight * 0.58f).coerceIn(22.dp, 27.dp)
-    val indicatorHeight = (rowHeight * 0.48f).coerceIn(18.dp, 22.dp)
-    val labelStyle = if (rowHeight >= 42.dp) {
-        MaterialTheme.typography.titleSmall
-    } else {
-        MaterialTheme.typography.labelLarge
+    val topLinks = remember {
+        listOf(
+            AppDestination.HOME to "Home",
+            AppDestination.LIVE_TV to "Live TV",
+            AppDestination.MOVIES to "Movies",
+            AppDestination.SERIES to "Series",
+            AppDestination.MY_LIST to "My List",
+            AppDestination.PLAYLISTS to "Sources"
+        )
     }
 
-    val railWidth by animateDpAsState(
-        targetValue = if (railHasFocus) expandedWidth else collapsedWidth,
-        animationSpec = NetflixSmoothMotion.railExpandSpring(),
-        label = "tv_rail_width"
-    )
-
-    Column(
+    Row(
         modifier = Modifier
-            .width(railWidth)
-            .fillMaxHeight()
-            .background(
-                Brush.horizontalGradient(
-                    listOf(Color(0xFF060609), Color(0xFF0A0A0F))
-                )
-            )
-            .onFocusChanged { railHasFocus = it.hasFocus }
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 10.dp, horizontal = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(itemSpacing)
+            .fillMaxWidth()
+            .then(
+                if (isFloatingOverHero) {
+                    Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
+                } else {
+                    Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFF07080D), ObsidianBlack)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 28.dp, vertical = 12.dp)
+                }
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Pure bold crimson STREAMFLIX wordmark (left)
+        var logoFocused by remember { mutableStateOf(false) }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            contentAlignment = if (railHasFocus) Alignment.CenterStart else Alignment.Center
-        ) {
-            StreamFlixWordmark(compact = !railHasFocus, mini = rowHeight < 42.dp)
-        }
-
-        // Active Profile Switcher Row (opens "Who's watching?")
-        var profileFocused by remember { mutableStateOf(false) }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(rowHeight)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (profileFocused) HighCardSurface else Color.Transparent)
-                .onFocusChanged { profileFocused = it.isFocused }
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (logoFocused) PureWhite.copy(alpha = 0.12f) else Color.Transparent)
+                .onFocusChanged { logoFocused = it.isFocused }
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
                         keyEvent.nativeKeyEvent.isConfirmKey()
                     ) {
-                        onOpenProfiles()
+                        onSelectDestination(AppDestination.HOME)
                         true
                     } else {
                         false
                     }
                 }
-                .clickable { onOpenProfiles() }
+                .clickable { onSelectDestination(AppDestination.HOME) }
                 .focusable()
-                .padding(horizontal = 8.dp)
-                .testTag("rail_switch_profile"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
+                .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            ProfileAvatarArtwork(
-                avatarIndex = activeProfile.avatarIndex,
-                isKids = activeProfile.isKids,
-                showKidsBadge = false,
-                modifier = Modifier
-                    .size(avatarSize)
-                    .clip(CircleShape)
-            )
-            if (railHasFocus) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = activeProfile.name,
-                    style = labelStyle,
-                    color = PureWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            StreamFlixWordmark(compact = false, textOnly = true)
         }
 
-        Spacer(modifier = Modifier.height(2.dp))
+        // Clean right-aligned nav links + Search + Settings + Circular Profile Avatar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            topLinks.forEach { (destination, label) ->
+                val selected = currentDestination == destination
+                var focused by remember { mutableStateOf(false) }
+                val scale by animateFloatAsState(
+                    targetValue = if (focused) 1.06f else 1f,
+                    animationSpec = NetflixSmoothMotion.bounceSpring(),
+                    label = "top_nav_scale"
+                )
 
-        tvRailDestinations.forEach { nav ->
-            val selected = currentDestination == nav.destination
-            var itemFocused by remember { mutableStateOf(false) }
-            val itemScale by animateFloatAsState(
-                targetValue = if (itemFocused) 1.03f else 1f,
-                animationSpec = NetflixSmoothMotion.bounceSpring(),
-                label = "rail_item_scale"
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (focused) PureWhite.copy(alpha = 0.16f) else Color.Transparent)
+                        .onFocusChanged { focused = it.isFocused }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                                keyEvent.nativeKeyEvent.isConfirmKey()
+                            ) {
+                                onSelectDestination(destination)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable { onSelectDestination(destination) }
+                        .focusable()
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("rail_${destination.name.lowercase()}")
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = if (selected || focused) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal
+                        ),
+                        color = if (selected || focused) PureWhite else PureWhite.copy(alpha = 0.78f),
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(if (selected) 18.dp else 0.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(NetflixCrimson)
+                    )
+                }
+            }
+
+            // Search Icon
+            DashboardTopIconButton(
+                icon = Icons.Filled.Search,
+                contentDescription = "Search",
+                selected = currentDestination == AppDestination.SEARCH,
+                onClick = { onSelectDestination(AppDestination.SEARCH) },
+                modifier = Modifier.testTag("rail_search")
             )
 
-            Row(
+            // Settings Icon
+            DashboardTopIconButton(
+                icon = Icons.Filled.Settings,
+                contentDescription = "Settings",
+                selected = currentDestination == AppDestination.SETTINGS,
+                onClick = { onSelectDestination(AppDestination.SETTINGS) },
+                modifier = Modifier.testTag("rail_settings")
+            )
+
+            // Circular Profile Avatar Switcher
+            var profileFocused by remember { mutableStateOf(false) }
+            val profileScale by animateFloatAsState(
+                targetValue = if (profileFocused) 1.12f else 1f,
+                animationSpec = NetflixSmoothMotion.bounceSpring(),
+                label = "top_profile_scale"
+            )
+            Surface(
+                shape = CircleShape,
+                border = BorderStroke(
+                    width = if (profileFocused) 2.dp else 1.dp,
+                    color = if (profileFocused) PureWhite else PureWhite.copy(alpha = 0.45f)
+                ),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(rowHeight)
+                    .size(30.dp)
                     .graphicsLayer {
-                        scaleX = itemScale
-                        scaleY = itemScale
+                        scaleX = profileScale
+                        scaleY = profileScale
                     }
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        when {
-                            itemFocused -> HighCardSurface
-                            selected -> NetflixCrimson.copy(alpha = 0.18f)
-                            else -> Color.Transparent
-                        }
-                    )
-                    .onFocusChanged { itemFocused = it.isFocused }
+                    .onFocusChanged { profileFocused = it.isFocused }
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
                             keyEvent.nativeKeyEvent.isConfirmKey()
                         ) {
-                            onSelectDestination(nav.destination)
+                            onOpenProfiles()
                             true
                         } else {
                             false
                         }
                     }
-                    .clickable { onSelectDestination(nav.destination) }
+                    .clickable { onOpenProfiles() }
                     .focusable()
-                    .padding(horizontal = 8.dp)
-                    .testTag("rail_${nav.destination.name.lowercase()}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
+                    .testTag("rail_switch_profile")
             ) {
-                // Animated Crimson Left Active Indicator Pill
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(if (selected || itemFocused) indicatorHeight else 0.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (itemFocused) PureWhite else NetflixCrimson)
+                ProfileAvatarArtwork(
+                    avatarIndex = activeProfile.avatarIndex,
+                    isKids = activeProfile.isKids,
+                    showKidsBadge = false,
+                    modifier = Modifier.fillMaxSize()
                 )
-                if (railHasFocus) {
-                    Spacer(modifier = Modifier.width(9.dp))
-                } else {
-                    Spacer(modifier = Modifier.width(5.dp))
-                }
-
-                Icon(
-                    imageVector = if (selected || itemFocused) nav.selectedIcon else nav.unselectedIcon,
-                    contentDescription = nav.label,
-                    tint = if (selected || itemFocused) PureWhite else SilverText,
-                    modifier = Modifier.size(iconSize)
-                )
-
-                if (railHasFocus) {
-                    Spacer(modifier = Modifier.width(11.dp))
-                    Text(
-                        text = nav.label,
-                        style = labelStyle,
-                        color = if (selected || itemFocused) PureWhite else SilverText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun DashboardTopIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.14f else 1f,
+        animationSpec = NetflixSmoothMotion.bounceSpring(),
+        label = "top_icon_scale"
+    )
+
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(
+                when {
+                    focused -> PureWhite.copy(alpha = 0.22f)
+                    selected -> NetflixCrimson.copy(alpha = 0.25f)
+                    else -> Color.Transparent
+                }
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                    keyEvent.nativeKeyEvent.isConfirmKey()
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable { onClick() }
+            .focusable(),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (selected) NetflixCrimson else PureWhite,
+            modifier = Modifier.size(19.dp)
+        )
     }
 }
 
