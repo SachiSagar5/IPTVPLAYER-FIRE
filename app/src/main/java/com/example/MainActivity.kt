@@ -17,6 +17,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -409,6 +411,7 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 MediaDetailScreen(
                     item = detailItem,
                     relatedItems = related,
+                    isPlayerOpen = uiState.activePlayerItem != null || uiState.isResolvingStream,
                     isItemLocked = { viewModel.isItemLocked(it, uiState) },
                     onPlay = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
                     onPlayFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
@@ -430,6 +433,7 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 SeriesDetailScreen(
                     series = series,
                     isLoadingEpisodes = uiState.isLoadingSeriesEpisodes,
+                    isPlayerOpen = uiState.activePlayerItem != null || uiState.isResolvingStream,
                     onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
                     onPlayEpisodeFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
@@ -546,8 +550,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
 
 /**
  * Authentic Netflix Fire TV Left Navigation Rail:
- * Smoothly expands from 76.dp to 220.dp with spring physics when any nav item receives D-pad focus,
- * revealing labels and an animated crimson active bar, then collapses cleanly when focus moves right.
+ * Compact, TV-proportioned rail that smoothly expands from 56.dp to 170.dp with spring physics
+ * when any nav item receives D-pad focus, keeping all destinations visible without looking oversized.
  */
 @Composable
 private fun NetflixExpandingTvRail(
@@ -558,7 +562,7 @@ private fun NetflixExpandingTvRail(
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
-        targetValue = if (railHasFocus) 224.dp else 76.dp,
+        targetValue = if (railHasFocus) 170.dp else 56.dp,
         animationSpec = NetflixSmoothMotion.railExpandSpring(),
         label = "tv_rail_width"
     )
@@ -574,16 +578,17 @@ private fun NetflixExpandingTvRail(
             )
             .onFocusChanged { railHasFocus = it.hasFocus }
             .statusBarsPadding()
-            .padding(vertical = 18.dp, horizontal = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             contentAlignment = if (railHasFocus) Alignment.CenterStart else Alignment.Center
         ) {
-            StreamFlixWordmark(compact = !railHasFocus)
+            StreamFlixWordmark(compact = !railHasFocus, mini = true)
         }
 
         // Active Profile Switcher Row (opens "Who's watching?")
@@ -591,8 +596,8 @@ private fun NetflixExpandingTvRail(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .height(34.dp)
+                .clip(RoundedCornerShape(7.dp))
                 .background(if (profileFocused) HighCardSurface else Color.Transparent)
                 .onFocusChanged { profileFocused = it.isFocused }
                 .onPreviewKeyEvent { keyEvent ->
@@ -607,7 +612,7 @@ private fun NetflixExpandingTvRail(
                 }
                 .clickable { onOpenProfiles() }
                 .focusable()
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 7.dp)
                 .testTag("rail_switch_profile"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
@@ -617,36 +622,28 @@ private fun NetflixExpandingTvRail(
                 isKids = activeProfile.isKids,
                 showKidsBadge = false,
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(5.dp))
             )
             if (railHasFocus) {
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = activeProfile.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = PureWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Switch Profile",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SilverText,
-                        maxLines = 1
-                    )
-                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = activeProfile.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PureWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
         tvRailDestinations.forEach { nav ->
             val selected = currentDestination == nav.destination
             var itemFocused by remember { mutableStateOf(false) }
             val itemScale by animateFloatAsState(
-                targetValue = if (itemFocused) 1.04f else 1f,
+                targetValue = if (itemFocused) 1.02f else 1f,
                 animationSpec = NetflixSmoothMotion.bounceSpring(),
                 label = "rail_item_scale"
             )
@@ -654,12 +651,12 @@ private fun NetflixExpandingTvRail(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(34.dp)
                     .graphicsLayer {
                         scaleX = itemScale
                         scaleY = itemScale
                     }
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(
                         when {
                             itemFocused -> HighCardSurface
@@ -680,7 +677,7 @@ private fun NetflixExpandingTvRail(
                     }
                     .clickable { onSelectDestination(nav.destination) }
                     .focusable()
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 7.dp)
                     .testTag("rail_${nav.destination.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (railHasFocus) Arrangement.Start else Arrangement.Center
@@ -688,29 +685,29 @@ private fun NetflixExpandingTvRail(
                 // Animated Crimson Left Active Indicator Pill
                 Box(
                     modifier = Modifier
-                        .width(3.5.dp)
-                        .height(if (selected || itemFocused) 24.dp else 0.dp)
+                        .width(3.dp)
+                        .height(if (selected || itemFocused) 16.dp else 0.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(if (itemFocused) PureWhite else NetflixCrimson)
                 )
                 if (railHasFocus) {
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                 } else {
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                 }
 
                 Icon(
                     imageVector = if (selected || itemFocused) nav.selectedIcon else nav.unselectedIcon,
                     contentDescription = nav.label,
                     tint = if (selected || itemFocused) PureWhite else SilverText,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(17.dp)
                 )
 
                 if (railHasFocus) {
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = nav.label,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (selected || itemFocused) PureWhite else SilverText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

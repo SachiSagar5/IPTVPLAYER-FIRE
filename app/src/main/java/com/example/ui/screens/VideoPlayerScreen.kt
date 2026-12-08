@@ -75,22 +75,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
-import com.example.data.network.AppHttpClient
-import com.example.data.stalker.StalkerPortalClient
+import com.example.player.StreamPlayerEngine
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.PlayerAudioSubtitlesOverlay
@@ -111,8 +105,6 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
 import kotlinx.coroutines.delay
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -151,7 +143,12 @@ fun VideoPlayerScreen(
     var showChannelZapBanner by remember { mutableStateOf(item.contentType == ContentType.LIVE_TV) }
 
     var currentPositionMs by remember(item.id) { mutableLongStateOf(item.lastPositionMs) }
+    var lastKnownPositionMs by remember(item.id) { mutableLongStateOf(item.lastPositionMs) }
     var durationMs by remember(item.id) { mutableLongStateOf(item.durationMs) }
+    var bufferedPositionMs by remember(item.id) { mutableLongStateOf(0L) }
+    var bufferedPercent by remember(item.id) { mutableIntStateOf(0) }
+    var bufferingElapsedSec by remember(item.id, item.streamUrl, retryAttempt) { mutableIntStateOf(0) }
+    var liveEdgeReconnectDone by remember(item.id, item.streamUrl) { mutableStateOf(false) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragPos by remember { mutableFloatStateOf(0f) }
 
@@ -178,82 +175,12 @@ fun VideoPlayerScreen(
     }
 
     val exoPlayer = remember(item.id, item.streamUrl, retryAttempt) {
-        val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
-        val initialHost = runCatching { android.net.Uri.parse(item.streamUrl).host.orEmpty() }.getOrDefault("")
-
-        // Progressive header profiles to defeat IPTV / Stalker / CDN HTTP 403 rejections:
-        // Profile 0: Full portal/M3U headers (with redirect-safe host scoping for Cookie & Authorization)
-        // Profile 1: Lavf player UA (native MAG250 ffmpeg UA) + Referer, without portal Cookie/Auth
-        // Profile 2: Clean VLC player UA without custom portal headers
-        val resolvedUserAgent = when (retryAttempt) {
-            0 -> item.userAgent.ifBlank { "VLC/3.0.18 LibVLC/3.0.18" }
-            1 -> "Lavf/58.76.100"
-            else -> "VLC/3.0.18 LibVLC/3.0.18"
-        }
-
-        val okHttpClient = AppHttpClient.shared.newBuilder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .addNetworkInterceptor { chain ->
-                val original = chain.request()
-                val reqHost = original.url.host
-                val builder = original.newBuilder()
-                // Prevent leaking portal Cookie/Authorization to third-party CDN hosts on 302 redirects
-                if (initialHost.isNotBlank() && !reqHost.equals(initialHost, ignoreCase = true)) {
-                    builder.removeHeader("Cookie")
-                    builder.removeHeader("Authorization")
-                }
-                chain.proceed(builder.build())
-            }
-            .build()
-
-        val requestHeaders = linkedMapOf<String, String>()
-        when (retryAttempt) {
-            0 -> {
-                requestHeaders.putAll(parsedHeaders)
-                if (!requestHeaders.containsKey("Accept")) {
-                    requestHeaders["Accept"] = "*/*"
-                }
-            }
-            1 -> {
-                parsedHeaders["Referer"]?.let { requestHeaders["Referer"] = it }
-                requestHeaders["Accept"] = "*/*"
-            }
-            else -> {
-                requestHeaders["Accept"] = "*/*"
-            }
-        }
-
-        val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
-            setUserAgent(resolvedUserAgent)
-            if (requestHeaders.isNotEmpty()) {
-                setDefaultRequestProperties(requestHeaders)
-            }
-        }
-
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 30_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
-        ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
-            .apply {
-                val mediaItem = MediaItem.fromUri(item.streamUrl)
-                setMediaItem(mediaItem)
-                if (item.contentType != ContentType.LIVE_TV && item.lastPositionMs > 1000L) {
-                    seekTo(item.lastPositionMs)
-                }
-                playWhenReady = true
-                prepare()
-            }
+        StreamPlayerEngine.buildExoPlayer(
+            context = context,
+            item = item,
+            retryAttempt = retryAttempt,
+            startPositionMs = lastKnownPositionMs.coerceAtLeast(item.lastPositionMs)
+        )
     }
 
     val exitAndSave: () -> Unit = {
@@ -342,6 +269,8 @@ fun VideoPlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
+                    bufferingElapsedSec = 0
+                    liveEdgeReconnectDone = false
                     consecutiveLiveErrorSkips = 0
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                     audioTracks = extractAudioTracks(exoPlayer.currentTracks)
@@ -355,8 +284,23 @@ fun VideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // Seamless recovery when a Live TV HLS playlist falls behind the live window
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    isBuffering = true
+                    errorMessage = null
+                    bufferingElapsedSec = 0
+                    showToast("Re-syncing live broadcast…")
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    return
+                }
+
                 val httpCode = findHttpStatusCode(error)
-                if (httpCode == 403 || httpCode == 401 || httpCode == 410) {
+                if (StreamPlayerEngine.shouldAutoRetryError(error, httpCode)) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
+                        lastKnownPositionMs = pos
+                    }
                     if (retryAttempt < 2) {
                         isBuffering = true
                         errorMessage = null
@@ -404,18 +348,95 @@ fun VideoPlayerScreen(
         onDispose {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
+                lastKnownPositionMs = pos
+            }
             onSaveProgress(item.id, pos, dur)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
 
-    // Periodic progress polling & autosave every 3 seconds
+    // Anti-Stall Buffering Watchdog: prevents streams from sitting on an infinite loading spinner
+    LaunchedEffect(exoPlayer, isBuffering, errorMessage) {
+        if (!isBuffering || errorMessage != null) {
+            bufferingElapsedSec = 0
+            return@LaunchedEffect
+        }
+        val bufferConfig = StreamPlayerEngine.bufferConfigFor(item.contentType)
+        val timeoutSec = (bufferConfig.stallWatchdogTimeoutMs / 1000L).toInt().coerceAtLeast(8)
+        var lastObservedPos = exoPlayer.currentPosition
+        var stalledSec = 0
+        while (isBuffering && errorMessage == null) {
+            delay(1000L)
+            val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
+                isBuffering = false
+                bufferingElapsedSec = 0
+                return@LaunchedEffect
+            }
+            if (nowPos > lastObservedPos + 500L) {
+                lastObservedPos = nowPos
+                stalledSec = 0
+                bufferingElapsedSec = 0
+            } else {
+                stalledSec += 1
+                bufferingElapsedSec = stalledSec
+            }
+
+            if (stalledSec >= timeoutSec) {
+                if (item.contentType != ContentType.LIVE_TV && nowPos > 1000L) {
+                    lastKnownPositionMs = nowPos
+                }
+                when {
+                    retryAttempt < 2 -> {
+                        retryAttempt += 1
+                        showToast(
+                            if (retryAttempt == 1) "Buffering stalled · Switching to MAG profile…"
+                            else "Buffering stalled · Trying clean VLC headers…"
+                        )
+                        return@LaunchedEffect
+                    }
+
+                    item.isStalkerDynamicLink && !hasRefreshedToken -> {
+                        hasRefreshedToken = true
+                        retryAttempt = 0
+                        showToast("Buffering stalled · Refreshing portal link…")
+                        onRefreshStreamLink(item)
+                        return@LaunchedEffect
+                    }
+
+                    item.contentType == ContentType.LIVE_TV && !liveEdgeReconnectDone -> {
+                        liveEdgeReconnectDone = true
+                        stalledSec = 0
+                        bufferingElapsedSec = 0
+                        showToast("Re-syncing live stream…")
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.prepare()
+                    }
+
+                    else -> {
+                        isBuffering = false
+                        errorMessage = "Stream timed out while buffering. Server may be slow or offline—tap Retry or try External Player."
+                        return@LaunchedEffect
+                    }
+                }
+            }
+        }
+    }
+
+    // Periodic progress, buffer health polling & autosave every 3 seconds
     LaunchedEffect(exoPlayer) {
         var ticks = 0
         while (true) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            bufferedPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
             if (!isDraggingSlider) {
-                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                currentPositionMs = pos
+                if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
+                    lastKnownPositionMs = pos
+                }
                 val d = exoPlayer.duration
                 if (d > 0L) durationMs = d
             }
@@ -682,15 +703,39 @@ fun VideoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Buffering Indicator
+        // Buffering Indicator with live buffer progress & anti-stall feedback
         if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(
-                color = NetflixCrimson,
-                strokeWidth = 3.5.dp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(54.dp)
-            )
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = NetflixCrimson,
+                    strokeWidth = 3.5.dp,
+                    modifier = Modifier.size(52.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, SubtleBorder)
+                ) {
+                    val bufferAheadSec = ((bufferedPositionMs - currentPositionMs) / 1000L).coerceAtLeast(0L)
+                    val label = when {
+                        bufferingElapsedSec >= 5 -> "Slow server · Auto-recovering…"
+                        !isLive && bufferedPercent in 1..99 -> "Buffering… $bufferedPercent%"
+                        bufferAheadSec > 0L -> "Buffering stream (${bufferAheadSec}s cached)…"
+                        retryAttempt > 0 -> "Reconnecting stream…"
+                        else -> "Connecting to stream…"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PureWhite,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         // Animated Netflix-Style Left / Right Double-Tap & Remote Seek Burst (-10s/-20s/+10s/+20s)
@@ -772,6 +817,7 @@ fun VideoPlayerScreen(
                 .padding(horizontal = 28.dp, vertical = 22.dp)
         ) {
             val progressFrac = (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            val bufferedFrac = (bufferedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(progressFrac, 1f)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = ObsidianBlack.copy(alpha = 0.86f),
@@ -802,8 +848,15 @@ fun VideoPlayerScreen(
                             .fillMaxWidth()
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(PureWhite.copy(alpha = 0.25f))
+                            .background(PureWhite.copy(alpha = 0.20f))
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(bufferedFrac)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(PureWhite.copy(alpha = 0.45f))
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressFrac)

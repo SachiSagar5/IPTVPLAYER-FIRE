@@ -6,6 +6,7 @@ import android.os.Environment
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDao
 import com.example.data.model.AppSettings
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlayerMode
@@ -327,7 +328,8 @@ class IptvRepository(
         targetUri: Uri?,
         includeLive: Boolean = true,
         includeMovies: Boolean = true,
-        includeSeries: Boolean = true
+        includeSeries: Boolean = true,
+        onProgress: (String) -> Unit = {}
     ): Result<M3uFileExportSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val playlist = dao.getPlaylistById(playlistId)
@@ -337,15 +339,42 @@ class IptvRepository(
                 "No synced channels, movies, or series found for \"${playlist.name}\". Refresh the portal first."
             }
 
+            val filteredItems = CatalogPriority.sortItemsKannadaFirst(
+                items.filter { item ->
+                    when (item.contentType) {
+                        ContentType.LIVE_TV -> includeLive
+                        ContentType.MOVIE -> includeMovies
+                        ContentType.SERIES -> includeSeries
+                    }
+                }
+            )
+            require(filteredItems.isNotEmpty()) {
+                "No items matched the selected export categories (Live TV / Movies / Series)."
+            }
+
+            val itemsForExport = if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL &&
+                filteredItems.any { it.isStalkerDynamicLink || StalkerPortalClient.isLocalhostUrl(it.streamUrl) }
+            ) {
+                stalkerClient.resolveItemsForM3uExport(
+                    creds = playlist.toStalkerCredentials(),
+                    items = filteredItems
+                ) { _, _, stage ->
+                    onProgress(stage)
+                }
+            } else {
+                filteredItems
+            }
+
+            onProgress("Writing M3U playlist file…")
             val exported: M3uExportResult = M3uExporter.exportPlaylistToM3u(
                 playlist = playlist,
-                items = items,
+                items = itemsForExport,
                 includeLive = includeLive,
                 includeMovies = includeMovies,
                 includeSeries = includeSeries
             )
             require(exported.totalCount > 0) {
-                "No items matched the selected export categories (Live TV / Movies / Series)."
+                "No playable streams matched the selected export categories (Live TV / Movies / Series)."
             }
 
             val savedLocation = if (targetUri != null) {

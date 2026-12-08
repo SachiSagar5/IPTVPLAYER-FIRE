@@ -4,14 +4,25 @@ import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.network.AppHttpClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 
 data class StalkerCredentials(
@@ -138,6 +149,77 @@ class StalkerPortalClient {
                 } ?: trimmed
             }
         }
+
+        private val LOCALHOST_URL_REGEX =
+            Regex("^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])(:|/|\\?|$)", RegexOption.IGNORE_CASE)
+        private val STREAM_ID_CH_REGEX = Regex("/ch/(\\d+)", RegexOption.IGNORE_CASE)
+        private val STREAM_ID_MEDIA_FILE_REGEX = Regex("/media/file_(\\d+)", RegexOption.IGNORE_CASE)
+        private val STREAM_ID_QUERY_REGEX = Regex("[?&](?:stream|ch|id)=(\\d+)", RegexOption.IGNORE_CASE)
+        private val STREAM_ID_TAIL_REGEX = Regex("/(\\d+)(?:_[a-zA-Z0-9]*|\\.[a-zA-Z0-9]{2,4})?(?:[?#].*)?$")
+
+        fun isLocalhostUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return false
+            if (LOCALHOST_URL_REGEX.containsMatchIn(trimmed)) return true
+            val host = runCatching { URI(trimmed).host?.lowercase() }.getOrNull() ?: return false
+            return host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "::1"
+        }
+
+        fun rewriteLocalhostToOrigin(url: String, portalOrEndpointUrl: String): String {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || !isLocalhostUrl(trimmed)) return trimmed
+            val origin = extractOriginStatic(portalOrEndpointUrl)
+            if (origin.isBlank()) return trimmed
+            return trimmed.replaceFirst(Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE), origin)
+        }
+
+        fun extractStreamIdFromCmd(rawCmdOrUrl: String): String? {
+            val cleaned = cleanCmdUrl(rawCmdOrUrl)
+            if (cleaned.isBlank()) return null
+            STREAM_ID_CH_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { return it }
+            STREAM_ID_MEDIA_FILE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { return it }
+            STREAM_ID_QUERY_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { return it }
+            STREAM_ID_TAIL_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { return it }
+            return null
+        }
+
+        fun detectDeterministicTemplate(
+            id1: String,
+            resolvedUrl1: String,
+            id2: String,
+            resolvedUrl2: String
+        ): String? {
+            if (id1.isBlank() || id2.isBlank() || id1 == id2) return null
+            val u1 = resolvedUrl1.trim()
+            val u2 = resolvedUrl2.trim()
+            if (!u1.startsWith("http://", ignoreCase = true) && !u1.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            if (!u2.startsWith("http://", ignoreCase = true) && !u2.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            if (isLocalhostUrl(u1) || isLocalhostUrl(u2)) return null
+            // Portals issuing per-stream play_token parameters must always resolve individually via create_link
+            if (u1.contains("play_token=", ignoreCase = true) || u2.contains("play_token=", ignoreCase = true)) {
+                return null
+            }
+
+            val id1Regex = Regex("(?<!\\d)${Regex.escape(id1)}(?!\\d)")
+            val id2Regex = Regex("(?<!\\d)${Regex.escape(id2)}(?!\\d)")
+            if (!id1Regex.containsMatchIn(u1) || !id2Regex.containsMatchIn(u2)) return null
+
+            val t1 = id1Regex.replace(u1, "{STREAM_ID}")
+            val t2 = id2Regex.replace(u2, "{STREAM_ID}")
+            return if (t1 == t2 && t1.contains("{STREAM_ID}")) t1 else null
+        }
+
+        private fun extractOriginStatic(rawUrl: String): String = runCatching {
+            val uri = URI(rawUrl.trim())
+            val scheme = uri.scheme ?: return@runCatching ""
+            val host = uri.host ?: return@runCatching ""
+            val portSuffix = if (uri.port != -1) ":${uri.port}" else ""
+            "$scheme://$host$portSuffix"
+        }.getOrDefault("")
 
         fun serializeHeaders(headers: Map<String, String>): String =
             headers.entries
@@ -503,16 +585,148 @@ class StalkerPortalClient {
         )
     }
 
-    private fun rewriteLocalhostIfNeeded(url: String, endpointUrl: String): String {
-        val lower = url.lowercase()
-        if (!lower.startsWith("http://localhost") && !lower.startsWith("http://127.0.0.1")) {
-            return url
+    /**
+     * Resolves exact external-player playable URLs for a list of Stalker Portal items prior to M3U export.
+     *
+     * Strategy:
+     * 1. Authenticates once with the portal to obtain a valid STB session & referer.
+     * 2. For each content type (Live TV / Movies / Series), probes 2 distinct items via `create_link`.
+     *    If the portal uses a deterministic server URL template (no unique per-channel token), all
+     *    remaining items of that type resolve instantaneously without hammering the portal.
+     * 3. Otherwise, resolves items via `create_link` concurrently (up to 8 parallel workers) with
+     *    automatic session refresh on expiry and live progress callbacks.
+     * 4. Rewrites any lingering `localhost`/`127.0.0.1` URLs to the real portal origin so exported M3U
+     *    files never contain unplayable `http://localhost/...` links.
+     */
+    suspend fun resolveItemsForM3uExport(
+        creds: StalkerCredentials,
+        items: List<MediaItemEntity>,
+        onProgress: (resolved: Int, total: Int, stage: String) -> Unit = { _, _, _ -> }
+    ): List<MediaItemEntity> = coroutineScope {
+        if (items.isEmpty()) return@coroutineScope emptyList()
+
+        onProgress(0, items.size, "Authenticating with MAC portal…")
+        val initialSession = authenticate(creds, forceRefresh = true)
+        val sessionRef = AtomicReference(initialSession)
+        val resolvedCounter = AtomicInteger(0)
+        val total = items.size
+
+        fun buildExportHeaders(session: StalkerSession): String = serializeHeaders(
+            linkedMapOf(
+                "Cookie" to session.cookieHeader,
+                "Referer" to session.refererUrl,
+                "Authorization" to "Bearer ${session.token}",
+                "X-User-Agent" to MAG_X_USER_AGENT
+            )
+        )
+
+        fun resolveSingleBlocking(item: MediaItemEntity): MediaItemEntity {
+            val currentSession = sessionRef.get()
+            val directCandidate = cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
+            val alreadyDirectExternal =
+                directCandidate.startsWith("http", ignoreCase = true) &&
+                    !isLocalhostUrl(directCandidate) &&
+                    !item.isStalkerDynamicLink
+
+            if (alreadyDirectExternal) {
+                return item.copy(
+                    streamUrl = directCandidate,
+                    userAgent = item.userAgent.ifBlank { MAG_USER_AGENT },
+                    extraHeaders = buildExportHeaders(currentSession)
+                )
+            }
+
+            val resolvedUrl = runCatching {
+                resolveWithSession(currentSession, item)
+            }.getOrElse {
+                runCatching {
+                    val refreshed = authenticate(creds, forceRefresh = true)
+                    sessionRef.set(refreshed)
+                    resolveWithSession(refreshed, item)
+                }.getOrDefault("")
+            }
+
+            val activeSession = sessionRef.get()
+            val bestUrl = rewriteLocalhostIfNeeded(
+                resolvedUrl.ifBlank { directCandidate },
+                activeSession.endpointUrl
+            )
+            return item.copy(
+                streamUrl = bestUrl,
+                userAgent = MAG_USER_AGENT,
+                extraHeaders = buildExportHeaders(activeSession)
+            )
         }
-        val origin = extractOrigin(endpointUrl)
-        val path = url.substringAfter("localhost", "").ifBlank { url.substringAfter("127.0.0.1", "") }
-        val cleanPath = path.replaceFirst(Regex("^:\\d+"), "")
-        return if (cleanPath.startsWith("/")) "$origin$cleanPath" else "$origin/$cleanPath"
+
+        // Probe deterministic templates per content type (Live TV & Movies) using 2 distinct sample items
+        val templateByType = HashMap<ContentType, String>()
+        val probeResolvedById = HashMap<Long, MediaItemEntity>()
+
+        for (type in listOf(ContentType.LIVE_TV, ContentType.MOVIE)) {
+            coroutineContext.ensureActive()
+            val candidates = items.filter {
+                it.contentType == type && extractStreamIdFromCmd(it.stalkerCmd.ifBlank { it.streamUrl }) != null
+            }
+            val first = candidates.firstOrNull() ?: continue
+            val firstId = extractStreamIdFromCmd(first.stalkerCmd.ifBlank { first.streamUrl }) ?: continue
+            val second = candidates.firstOrNull {
+                val sid = extractStreamIdFromCmd(it.stalkerCmd.ifBlank { it.streamUrl })
+                sid != null && sid != firstId
+            } ?: continue
+            val secondId = extractStreamIdFromCmd(second.stalkerCmd.ifBlank { second.streamUrl }) ?: continue
+
+            onProgress(resolvedCounter.get(), total, "Probing playable ${type.name.lowercase().replace('_', ' ')} URL format…")
+            val r1 = resolveSingleBlocking(first)
+            val r2 = resolveSingleBlocking(second)
+            probeResolvedById[first.id] = r1
+            probeResolvedById[second.id] = r2
+            resolvedCounter.addAndGet(2)
+
+            val template = detectDeterministicTemplate(firstId, r1.streamUrl, secondId, r2.streamUrl)
+            if (template != null) {
+                templateByType[type] = template
+            }
+        }
+
+        val semaphore = Semaphore(permits = 8)
+        val jobs = items.map { item ->
+            async(Dispatchers.IO) {
+                coroutineContext.ensureActive()
+                probeResolvedById[item.id]?.let { return@async it }
+
+                val template = templateByType[item.contentType]
+                val extractedId = extractStreamIdFromCmd(item.stalkerCmd.ifBlank { item.streamUrl })
+                if (template != null && extractedId != null) {
+                    val activeSession = sessionRef.get()
+                    val templatedUrl = template.replace("{STREAM_ID}", extractedId)
+                    val done = resolvedCounter.incrementAndGet()
+                    if (done == total || done % 25 == 0) {
+                        onProgress(done, total, "Resolving playable links ($done / $total)…")
+                    }
+                    return@async item.copy(
+                        streamUrl = templatedUrl,
+                        userAgent = MAG_USER_AGENT,
+                        extraHeaders = buildExportHeaders(activeSession)
+                    )
+                }
+
+                semaphore.withPermit {
+                    coroutineContext.ensureActive()
+                    val resolved = resolveSingleBlocking(item)
+                    val done = resolvedCounter.incrementAndGet()
+                    if (done == total || done % 5 == 0) {
+                        onProgress(done, total, "Resolving playable links ($done / $total)…")
+                    }
+                    resolved
+                }
+            }
+        }
+
+        jobs.awaitAll()
     }
+
+    private fun rewriteLocalhostIfNeeded(url: String, endpointUrl: String): String =
+        rewriteLocalhostToOrigin(url, endpointUrl)
 
     private fun resolveWithSession(session: StalkerSession, item: MediaItemEntity): String {
         val targetType = when (item.contentType) {
@@ -523,8 +737,9 @@ class StalkerPortalClient {
 
         var cmdToUse = item.stalkerCmd.trim()
 
-        // For VOD movies on Stalker portals (like iptvnator), fetch the file entry cmd via movie_id if needed
-        if (item.contentType == ContentType.MOVIE && item.stalkerMovieId.isNotBlank() &&
+        // For VOD movies / unexpanded series on Stalker portals, fetch the file entry cmd via movie_id if needed
+        if ((item.contentType == ContentType.MOVIE || item.contentType == ContentType.SERIES) &&
+            item.stalkerMovieId.isNotBlank() &&
             (!cmdToUse.startsWith("http", ignoreCase = true) && !cmdToUse.startsWith("/media/file_"))
         ) {
             runCatching {

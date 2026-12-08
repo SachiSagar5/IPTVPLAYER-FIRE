@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -95,17 +97,28 @@ fun fallbackDrawableFor(type: ContentType, seed: Int = 0): Int = when (type) {
 @Composable
 fun StreamFlixWordmark(
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    mini: Boolean = false
 ) {
+    val badgeSize = when {
+        mini -> 24.dp
+        compact -> 30.dp
+        else -> 32.dp
+    }
+    val badgeFontSize = when {
+        mini -> 17.sp
+        compact -> 23.sp
+        else -> 25.sp
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (mini) 6.dp else 8.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(if (compact) 30.dp else 32.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .size(badgeSize)
+                .clip(RoundedCornerShape(if (mini) 5.dp else 6.dp))
                 .background(
                     Brush.linearGradient(
                         listOf(NetflixCrimson, Color(0xFF8B0008))
@@ -116,7 +129,7 @@ fun StreamFlixWordmark(
             Text(
                 text = "S",
                 fontFamily = BebasDisplayFamily,
-                fontSize = if (compact) 23.sp else 25.sp,
+                fontSize = badgeFontSize,
                 color = PureWhite
             )
         }
@@ -124,8 +137,8 @@ fun StreamFlixWordmark(
             Text(
                 text = "STREAMFLIX",
                 fontFamily = BebasDisplayFamily,
-                fontSize = 26.sp,
-                letterSpacing = 2.sp,
+                fontSize = if (mini) 19.sp else 26.sp,
+                letterSpacing = if (mini) 1.4.sp else 2.sp,
                 color = NetflixCrimson
             )
         }
@@ -735,12 +748,35 @@ fun MediaPosterCard(
     }
 }
 
+/**
+ * Registers a stable [FocusRequester] for a card key while composed so TV D-pad focus can be
+ * restored directly back to the previously navigated card after returning from the video player
+ * or detail overlay.
+ */
+@Composable
+fun rememberRegisteredFocusRequester(
+    key: String,
+    registry: MutableMap<String, FocusRequester>
+): FocusRequester {
+    val requester = remember(key) { FocusRequester() }
+    DisposableEffect(key, requester) {
+        registry[key] = requester
+        onDispose {
+            if (registry[key] === requester) {
+                registry.remove(key)
+            }
+        }
+    }
+    return requester
+}
+
 @Composable
 fun Top10LiveRow(
     items: List<MediaItemEntity>,
     isItemLocked: (MediaItemEntity) -> Boolean,
     onItemClick: (MediaItemEntity) -> Unit,
-    onItemFocused: ((MediaItemEntity) -> Unit)? = null
+    onItemFocused: ((MediaItemEntity) -> Unit)? = null,
+    cardModifier: @Composable (MediaItemEntity) -> Modifier = { Modifier }
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
@@ -782,7 +818,9 @@ fun Top10LiveRow(
                     cardWidth = 122.dp,
                     onFocused = { onItemFocused?.invoke(item) },
                     onClick = { onItemClick(item) },
-                    modifier = Modifier.zIndex(1f)
+                    modifier = Modifier
+                        .zIndex(1f)
+                        .then(cardModifier(item))
                 )
             }
         }

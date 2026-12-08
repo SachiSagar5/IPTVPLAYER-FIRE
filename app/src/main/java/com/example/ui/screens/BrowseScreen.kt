@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -27,9 +28,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogPriority
@@ -41,6 +48,7 @@ import com.example.ui.components.NetflixHeroBillboard
 import com.example.ui.components.NetflixSwimlaneHeader
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.Top10LiveRow
+import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.KidsBlue
 import com.example.ui.theme.MatchGreen
@@ -51,6 +59,7 @@ import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.StreamFlixUiState
+import kotlinx.coroutines.delay
 
 @Composable
 fun BrowseScreen(
@@ -137,7 +146,37 @@ fun BrowseScreen(
         filteredSeries.groupBy { it.groupTitle }
     }
 
+    val listState = rememberLazyListState()
+    val cardFocusRegistry = remember(destination) { mutableMapOf<String, FocusRequester>() }
+    var lastNavigatedCardKey by remember(destination) { mutableStateOf<String?>(null) }
+
+    val isOverlayActive = uiState.activePlayerItem != null ||
+        uiState.selectedDetailItem != null ||
+        uiState.selectedSeriesDetail != null ||
+        uiState.isResolvingStream ||
+        uiState.showProfilePicker
+    var wasOverlayActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOverlayActive) {
+        if (wasOverlayActive && !isOverlayActive) {
+            val targetKey = lastNavigatedCardKey
+            if (targetKey != null) {
+                delay(70L)
+                val restored = runCatching {
+                    cardFocusRegistry[targetKey]?.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (!restored) {
+                    delay(120L)
+                    runCatching { cardFocusRegistry[targetKey]?.requestFocus() }
+                }
+            }
+        }
+        wasOverlayActive = isOverlayActive
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -271,6 +310,8 @@ fun BrowseScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(continueWatchingForTab, key = { "cw_${it.id}" }) { item ->
+                            val cardKey = "cw_${item.id}"
+                            val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             val resumeLabel = buildString {
                                 if (item.contentType == ContentType.SERIES) {
                                     append("S${item.seasonNumber}:E${item.episodeNumber} · ")
@@ -288,8 +329,15 @@ fun BrowseScreen(
                                 isWidescreen = true,
                                 showProgress = true,
                                 subtitleOverride = resumeLabel,
-                                onFocused = { onCardFocused(item) },
-                                onClick = { onPlayClick(item) }
+                                onFocused = {
+                                    lastNavigatedCardKey = cardKey
+                                    onCardFocused(item)
+                                },
+                                onClick = {
+                                    lastNavigatedCardKey = cardKey
+                                    onPlayClick(item)
+                                },
+                                modifier = Modifier.focusRequester(cardRequester)
                             )
                         }
                     }
@@ -310,13 +358,22 @@ fun BrowseScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(distinctWatchlist, key = { "wl_${it.id}" }) { item ->
+                            val cardKey = "wl_${item.id}"
+                            val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             MediaPosterCard(
                                 item = item,
                                 isLocked = isItemLocked(item),
                                 isWidescreen = item.contentType == ContentType.LIVE_TV,
                                 showProgress = item.hasResumePosition,
-                                onFocused = { onCardFocused(item) },
-                                onClick = { onMediaClick(item) }
+                                onFocused = {
+                                    lastNavigatedCardKey = cardKey
+                                    onCardFocused(item)
+                                },
+                                onClick = {
+                                    lastNavigatedCardKey = cardKey
+                                    onMediaClick(item)
+                                },
+                                modifier = Modifier.focusRequester(cardRequester)
                             )
                         }
                     }
@@ -335,8 +392,18 @@ fun BrowseScreen(
                     Top10LiveRow(
                         items = uiState.liveItems,
                         isItemLocked = isItemLocked,
-                        onItemClick = { channel -> onPlayClick(channel) },
-                        onItemFocused = onCardFocused
+                        onItemClick = { channel ->
+                            lastNavigatedCardKey = "top10_${channel.id}"
+                            onPlayClick(channel)
+                        },
+                        onItemFocused = { channel ->
+                            lastNavigatedCardKey = "top10_${channel.id}"
+                            onCardFocused(channel)
+                        },
+                        cardModifier = { channel ->
+                            val cardRequester = rememberRegisteredFocusRequester("top10_${channel.id}", cardFocusRegistry)
+                            Modifier.focusRequester(cardRequester)
+                        }
                     )
                 }
             }
@@ -356,12 +423,21 @@ fun BrowseScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(channels, key = { "live_${it.id}" }) { channel ->
+                                val cardKey = "live_${channel.id}"
+                                val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = channel,
                                     isLocked = isItemLocked(channel),
                                     isWidescreen = true,
-                                    onFocused = { onCardFocused(channel) },
-                                    onClick = { onPlayClick(channel) }
+                                    onFocused = {
+                                        lastNavigatedCardKey = cardKey
+                                        onCardFocused(channel)
+                                    },
+                                    onClick = {
+                                        lastNavigatedCardKey = cardKey
+                                        onPlayClick(channel)
+                                    },
+                                    modifier = Modifier.focusRequester(cardRequester)
                                 )
                             }
                         }
@@ -384,6 +460,8 @@ fun BrowseScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(movies, key = { "movie_${it.id}" }) { movie ->
+                                val cardKey = "movie_${movie.id}"
+                                val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = movie,
                                     isLocked = isItemLocked(movie),
@@ -394,8 +472,15 @@ fun BrowseScreen(
                                     } else {
                                         null
                                     },
-                                    onFocused = { onCardFocused(movie) },
-                                    onClick = { onMediaClick(movie) }
+                                    onFocused = {
+                                        lastNavigatedCardKey = cardKey
+                                        onCardFocused(movie)
+                                    },
+                                    onClick = {
+                                        lastNavigatedCardKey = cardKey
+                                        onMediaClick(movie)
+                                    },
+                                    modifier = Modifier.focusRequester(cardRequester)
                                 )
                             }
                         }
@@ -418,6 +503,8 @@ fun BrowseScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(shows, key = { "series_${it.seriesName}" }) { series ->
+                                val cardKey = "series_${series.seriesName}"
+                                val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 val seasonCount = series.seasons.size
                                 val epCount = series.episodes.size
                                 val primaryEp = series.primaryEpisode
@@ -433,8 +520,15 @@ fun BrowseScreen(
                                     showProgress = primaryEp.hasResumePosition,
                                     titleOverride = series.seriesName,
                                     subtitleOverride = subtitle,
-                                    onFocused = { onCardFocused(primaryEp) },
-                                    onClick = { onSeriesClick(series) }
+                                    onFocused = {
+                                        lastNavigatedCardKey = cardKey
+                                        onCardFocused(primaryEp)
+                                    },
+                                    onClick = {
+                                        lastNavigatedCardKey = cardKey
+                                        onSeriesClick(series)
+                                    },
+                                    modifier = Modifier.focusRequester(cardRequester)
                                 )
                             }
                         }

@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +56,7 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
+import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -63,6 +68,7 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.StreamFlixUiState
+import kotlinx.coroutines.delay
 
 @Composable
 fun MyListScreen(
@@ -73,6 +79,25 @@ fun MyListScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedType by remember { mutableStateOf<ContentType?>(null) }
+    val cardFocusRegistry = remember { mutableMapOf<String, FocusRequester>() }
+    var lastNavigatedKey by remember { mutableStateOf<String?>(null) }
+
+    val isOverlayActive = uiState.activePlayerItem != null ||
+        uiState.selectedDetailItem != null ||
+        uiState.selectedSeriesDetail != null ||
+        uiState.isResolvingStream
+    var wasOverlayActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOverlayActive) {
+        if (wasOverlayActive && !isOverlayActive) {
+            val targetKey = lastNavigatedKey
+            if (targetKey != null) {
+                delay(70L)
+                runCatching { cardFocusRegistry[targetKey]?.requestFocus() }
+            }
+        }
+        wasOverlayActive = isOverlayActive
+    }
 
     val distinctWatchlist = remember(uiState.watchlistItems, selectedType) {
         uiState.watchlistItems
@@ -193,6 +218,8 @@ fun MyListScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(distinctWatchlist, key = { "mylist_${it.id}" }) { item ->
+                    val cardKey = "mylist_${item.id}"
+                    val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                     Box {
                         MediaPosterCard(
                             item = item,
@@ -200,8 +227,14 @@ fun MyListScreen(
                             isWidescreen = false,
                             showProgress = item.hasResumePosition,
                             cardWidth = 170.dp,
-                            onClick = { onMediaClick(item) },
-                            modifier = Modifier.fillMaxWidth()
+                            onFocused = { lastNavigatedKey = cardKey },
+                            onClick = {
+                                lastNavigatedKey = cardKey
+                                onMediaClick(item)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(cardRequester)
                         )
                         Surface(
                             onClick = { onToggleWatchlist(item) },
@@ -239,6 +272,26 @@ fun SearchScreen(
     onExternalPlayClick: (MediaItemEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val rowFocusRegistry = remember { mutableMapOf<String, FocusRequester>() }
+    var lastNavigatedKey by remember { mutableStateOf<String?>(null) }
+
+    val isOverlayActive = uiState.activePlayerItem != null ||
+        uiState.selectedDetailItem != null ||
+        uiState.selectedSeriesDetail != null ||
+        uiState.isResolvingStream
+    var wasOverlayActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOverlayActive) {
+        if (wasOverlayActive && !isOverlayActive) {
+            val targetKey = lastNavigatedKey
+            if (targetKey != null) {
+                delay(70L)
+                runCatching { rowFocusRegistry[targetKey]?.requestFocus() }
+            }
+        }
+        wasOverlayActive = isOverlayActive
+    }
+
     val results = remember(uiState.allItems, uiState.searchQuery, uiState.searchTypeFilter) {
         val q = uiState.searchQuery.trim().lowercase()
         uiState.allItems
@@ -348,6 +401,9 @@ fun SearchScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             items(results, key = { "search_${it.id}" }) { item ->
+                val rowKey = "search_${item.id}"
+                val rowRequester = rememberRegisteredFocusRequester(rowKey, rowFocusRegistry)
+                var rowFocused by remember { mutableStateOf(false) }
                 val locked = isItemLocked(item)
                 val displayTitle = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
                     item.seriesName
@@ -356,11 +412,20 @@ fun SearchScreen(
                 }
 
                 Surface(
-                    onClick = { onMediaClick(item) },
+                    onClick = {
+                        lastNavigatedKey = rowKey
+                        onMediaClick(item)
+                    },
                     shape = RoundedCornerShape(10.dp),
-                    color = CharcoalSurface,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (rowFocused) HighCardSurface else CharcoalSurface,
+                    border = BorderStroke(if (rowFocused) 2.dp else 1.dp, if (rowFocused) PureWhite else SubtleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(rowRequester)
+                        .onFocusChanged {
+                            rowFocused = it.isFocused
+                            if (it.isFocused) lastNavigatedKey = rowKey
+                        }
                 ) {
                     Row(
                         modifier = Modifier
@@ -417,7 +482,12 @@ fun SearchScreen(
                             )
                         }
 
-                        IconButton(onClick = { onExternalPlayClick(item) }) {
+                        IconButton(
+                            onClick = {
+                                lastNavigatedKey = rowKey
+                                onExternalPlayClick(item)
+                            }
+                        ) {
                             Icon(
                                 imageVector = StreamFlixIcons.OpenInNew,
                                 contentDescription = "Open in external player",
@@ -426,7 +496,10 @@ fun SearchScreen(
                         }
 
                         Surface(
-                            onClick = { onPlayClick(item) },
+                            onClick = {
+                                lastNavigatedKey = rowKey
+                                onPlayClick(item)
+                            },
                             shape = RoundedCornerShape(8.dp),
                             color = HighCardSurface,
                             border = BorderStroke(1.dp, if (locked) NetflixCrimson else SubtleBorder),

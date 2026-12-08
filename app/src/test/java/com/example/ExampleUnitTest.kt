@@ -10,7 +10,9 @@ import com.example.data.network.PhoneSyncedMacCredentials
 import com.example.data.parser.M3uExporter
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
+import androidx.media3.common.MimeTypes
 import com.example.data.stalker.StalkerPortalClient
+import com.example.player.StreamPlayerEngine
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -253,5 +255,100 @@ class ExampleUnitTest {
         assertFalse(CatalogPriority.isKannadaText("Balkan Cinema"))
         assertTrue(CatalogPriority.isKannadaText("IN | KAN HD"))
     }
+
+    @Test
+    fun stalkerExport_rewritesLocalhostAndDetectsDeterministicTemplates() {
+        assertTrue(StalkerPortalClient.isLocalhostUrl("http://localhost/ch/7470"))
+        assertTrue(StalkerPortalClient.isLocalhostUrl("http://127.0.0.1:8080/ch/7470"))
+        assertFalse(StalkerPortalClient.isLocalhostUrl("http://tv.fusion4k.cc:8080/live/u/p/7470.ts"))
+
+        assertEquals(
+            "http://tv.fusion4k.cc:8080/ch/7470",
+            StalkerPortalClient.rewriteLocalhostToOrigin(
+                "http://localhost/ch/7470",
+                "http://tv.fusion4k.cc:8080/stalker_portal/server/load.php"
+            )
+        )
+        assertEquals(
+            "7470",
+            StalkerPortalClient.extractStreamIdFromCmd("ffrt http://localhost/ch/7470")
+        )
+        assertEquals(
+            "12345",
+            StalkerPortalClient.extractStreamIdFromCmd("/media/file_12345.mpg")
+        )
+
+        // Deterministic template detected cleanly
+        val template = StalkerPortalClient.detectDeterministicTemplate(
+            id1 = "7470",
+            resolvedUrl1 = "http://cdn.fusion4k.cc:8080/live/user1/pass1/7470.ts",
+            id2 = "8123",
+            resolvedUrl2 = "http://cdn.fusion4k.cc:8080/live/user1/pass1/8123.ts"
+        )
+        assertEquals("http://cdn.fusion4k.cc:8080/live/user1/pass1/{STREAM_ID}.ts", template)
+
+        // Per-stream play_token must NOT collapse to a static template
+        val tokenTemplate = StalkerPortalClient.detectDeterministicTemplate(
+            id1 = "7470",
+            resolvedUrl1 = "http://cdn.fusion4k.cc/play/live.php?mac=00:1A:79:00:00:01&stream=7470&play_token=abc111",
+            id2 = "8123",
+            resolvedUrl2 = "http://cdn.fusion4k.cc/play/live.php?mac=00:1A:79:00:00:01&stream=8123&play_token=xyz222"
+        )
+        assertEquals(null, tokenTemplate)
+
+        // Exporter must never write http://localhost/... even as a fallback and must include referrer header
+        val portal = PlaylistEntity(
+            id = 55L,
+            name = "Fusion MAC",
+            sourceUrl = "http://tv.fusion4k.cc:8080/stalker_portal/server/load.php",
+            sourceType = PlaylistSourceType.STALKER_PORTAL,
+            macAddress = "00:1A:79:12:34:56"
+        )
+        val exported = M3uExporter.exportPlaylistToM3u(
+            playlist = portal,
+            items = listOf(
+                MediaItemEntity(
+                    playlistId = 55L,
+                    title = "Udaya TV HD",
+                    streamUrl = "http://localhost/ch/7470",
+                    stalkerCmd = "ffrt http://localhost/ch/7470",
+                    groupTitle = "IN | KANNADA",
+                    contentType = ContentType.LIVE_TV,
+                    userAgent = StalkerPortalClient.MAG_USER_AGENT
+                )
+            )
+        )
+        assertFalse(exported.m3uText.contains("http://localhost"))
+        assertTrue(exported.m3uText.contains("http://tv.fusion4k.cc:8080/ch/7470"))
+        assertTrue(
+            exported.m3uText.contains(
+                "#EXTVLCOPT:http-referrer=http://tv.fusion4k.cc:8080/stalker_portal/c/"
+            )
+        )
+    }
+
+    @Test
+    fun streamPlayerEngine_providesDeepBufferProfilesAndInfersMimeTypes() {
+        val liveCfg = StreamPlayerEngine.bufferConfigFor(ContentType.LIVE_TV)
+        val movieCfg = StreamPlayerEngine.bufferConfigFor(ContentType.MOVIE)
+        val seriesCfg = StreamPlayerEngine.bufferConfigFor(ContentType.SERIES)
+
+        // Deep lag-free buffers: VOD buffers deeper than Live TV, both have generous target bytes & back-buffer
+        assertTrue(liveCfg.minBufferMs >= 30_000)
+        assertTrue(liveCfg.maxBufferMs >= 60_000)
+        assertTrue(liveCfg.targetBufferBytes >= 48 * 1024 * 1024)
+        assertTrue(movieCfg.minBufferMs >= 60_000)
+        assertTrue(movieCfg.maxBufferMs >= 120_000)
+        assertTrue(movieCfg.backBufferMs >= 30_000)
+        assertEquals(movieCfg, seriesCfg)
+
+        // Accurate MIME inference for HLS, query-param IPTV HLS, DASH, and extensionless/TS streams
+        assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("https://cdn.example.com/live/ch1.m3u8?token=abc"))
+        assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("http://iptv.example.com/get.php?stream=101&output=m3u8"))
+        assertEquals(MimeTypes.APPLICATION_MPD, StreamPlayerEngine.inferMimeType("https://cdn.example.com/movie/manifest.mpd"))
+        assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470.ts"))
+        assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470"))
+    }
 }
+
 

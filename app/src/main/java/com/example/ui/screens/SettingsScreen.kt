@@ -30,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -188,7 +189,7 @@ fun SettingsScreen(
                     color = PureWhite
                 )
                 Text(
-                    text = "Export all Live TV channels, Movies, and Series from a connected Stalker / MAC portal into a standard #EXTM3U text file.",
+                    text = "Resolve exact external-player playable links for Live TV channels, Movies, and Series from a connected Stalker / MAC portal into a standard #EXTM3U text file.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverText
                 )
@@ -400,6 +401,34 @@ fun SettingsScreen(
                                 .testTag("export_mac_quick_save_button")
                         ) {
                             Text("Quick Save", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (uiState.isExportingM3u) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ObsidianBlack,
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .testTag("export_m3u_progress_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = uiState.exportProgressText ?: "Resolving playable external stream links…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PureWhite
+                                )
+                                LinearProgressIndicator(
+                                    color = NetflixCrimson,
+                                    trackColor = HighCardSurface,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
 

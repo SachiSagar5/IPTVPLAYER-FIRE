@@ -1,5 +1,6 @@
 package com.example.data.parser
 
+import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlaylistEntity
@@ -18,8 +19,8 @@ data class M3uExportResult(
 
 /**
  * Exports a MAC / Stalker Portal (or any saved IPTV source) catalog—Live TV channels,
- * Movies, and Series—into a clean, standard `#EXTM3U` text file compatible with VLC,
- * Kodi, TiviMate, IPTV Smarters, and StreamFlix itself.
+ * Movies, and Series—into a clean, standard `#EXTM3U` text file with exact external-player
+ * playable URLs (never `http://localhost/...`) and VLC/Kodi HTTP header directives.
  */
 object M3uExporter {
 
@@ -49,23 +50,26 @@ object M3uExporter {
         includeMovies: Boolean = true,
         includeSeries: Boolean = true
     ): M3uExportResult {
-        val origin = extractOrigin(playlist.portalEndpoint.ifBlank { playlist.sourceUrl })
-        val filtered = items.filter { item ->
-            when (item.contentType) {
-                ContentType.LIVE_TV -> includeLive
-                ContentType.MOVIE -> includeMovies
-                ContentType.SERIES -> includeSeries
+        val portalRefUrl = playlist.portalEndpoint.ifBlank { playlist.sourceUrl }
+        val origin = extractOrigin(portalRefUrl)
+        val filtered = CatalogPriority.sortItemsKannadaFirst(
+            items.filter { item ->
+                when (item.contentType) {
+                    ContentType.LIVE_TV -> includeLive
+                    ContentType.MOVIE -> includeMovies
+                    ContentType.SERIES -> includeSeries
+                }
             }
-        }
+        )
 
         var liveCount = 0
         var movieCount = 0
         var seriesCount = 0
 
-        val entriesBuilder = StringBuilder(filtered.size * 180 + 256)
+        val entriesBuilder = StringBuilder(filtered.size * 220 + 256)
 
         for (item in filtered) {
-            val exportUrl = resolveExportUrl(item, origin)
+            val exportUrl = resolveExportUrl(item, origin, portalRefUrl)
             if (exportUrl.isBlank()) continue
 
             when (item.contentType) {
@@ -106,6 +110,20 @@ object M3uExporter {
                     .append("\n")
             }
 
+            val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
+            val referer = parsedHeaders["Referer"]?.takeIf { it.isNotBlank() }
+                ?: if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL && portalRefUrl.isNotBlank()) {
+                    StalkerPortalClient.deriveReferer(portalRefUrl)
+                } else {
+                    null
+                }
+            if (!referer.isNullOrBlank()) {
+                entriesBuilder
+                    .append("#EXTVLCOPT:http-referrer=")
+                    .append(sanitizeSingleLine(referer))
+                    .append("\n")
+            }
+
             entriesBuilder.append(sanitizeSingleLine(exportUrl)).append("\n")
         }
 
@@ -136,21 +154,26 @@ object M3uExporter {
         )
     }
 
-    private fun resolveExportUrl(item: MediaItemEntity, portalOrigin: String): String {
-        val primary = item.streamUrl.trim()
-        if (primary.startsWith("http://", ignoreCase = true) ||
-            primary.startsWith("https://", ignoreCase = true)
+    private fun resolveExportUrl(item: MediaItemEntity, portalOrigin: String, portalRefUrl: String): String {
+        val primary = StalkerPortalClient.rewriteLocalhostToOrigin(item.streamUrl.trim(), portalRefUrl)
+        if ((primary.startsWith("http://", ignoreCase = true) ||
+                primary.startsWith("https://", ignoreCase = true)) &&
+            !StalkerPortalClient.isLocalhostUrl(primary)
         ) {
             return primary
         }
-        val cleanedCmd = StalkerPortalClient.cleanCmdUrl(item.stalkerCmd)
-        if (cleanedCmd.startsWith("http://", ignoreCase = true) ||
-            cleanedCmd.startsWith("https://", ignoreCase = true)
+        val cleanedCmd = StalkerPortalClient.rewriteLocalhostToOrigin(
+            StalkerPortalClient.cleanCmdUrl(item.stalkerCmd),
+            portalRefUrl
+        )
+        if ((cleanedCmd.startsWith("http://", ignoreCase = true) ||
+                cleanedCmd.startsWith("https://", ignoreCase = true)) &&
+            !StalkerPortalClient.isLocalhostUrl(cleanedCmd)
         ) {
             return cleanedCmd
         }
         val candidate = cleanedCmd.ifBlank { primary }
-        if (candidate.isBlank()) return ""
+        if (candidate.isBlank() || StalkerPortalClient.isLocalhostUrl(candidate)) return ""
         if (portalOrigin.isNotBlank() && candidate.startsWith("/")) {
             return portalOrigin.trimEnd('/') + candidate
         }

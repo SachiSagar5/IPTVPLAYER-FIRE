@@ -4,6 +4,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"
@@ -28,7 +29,7 @@
     <application
         android:name=".StreamFlixApplication"
         android:allowBackup="true"
-        android:banner="@drawable/img_live_broadcast_1796656207098"
+        android:banner="@drawable/img_tv_banner_1796709665729"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"

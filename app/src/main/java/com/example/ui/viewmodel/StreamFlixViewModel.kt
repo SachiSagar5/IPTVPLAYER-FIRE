@@ -89,6 +89,7 @@ data class StreamFlixUiState(
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
     val isExportingM3u: Boolean = false,
+    val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
@@ -120,6 +121,7 @@ private data class LocalInteractionState(
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
     val isExportingM3u: Boolean = false,
+    val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
@@ -212,6 +214,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             pinPrompt = local.pinPrompt,
             isImportingPlaylist = local.isImportingPlaylist,
             isExportingM3u = local.isExportingM3u,
+            exportProgressText = local.exportProgressText,
             lastExportSummary = local.lastExportSummary,
             isResolvingStream = local.isResolvingStream,
             showProfilePicker = local.showProfilePicker,
@@ -853,22 +856,32 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         includeSeries: Boolean = true
     ) {
         viewModelScope.launch {
-            localState.update { it.copy(isExportingM3u = true, statusMessage = null) }
+            localState.update {
+                it.copy(
+                    isExportingM3u = true,
+                    exportProgressText = "Authenticating with MAC portal…",
+                    statusMessage = null
+                )
+            }
             val result = repository.exportPlaylistToM3u(
                 playlistId = playlistId,
                 targetUri = targetUri,
                 includeLive = includeLive,
                 includeMovies = includeMovies,
-                includeSeries = includeSeries
+                includeSeries = includeSeries,
+                onProgress = { progress ->
+                    localState.update { it.copy(exportProgressText = progress) }
+                }
             )
             localState.update { state ->
                 result.fold(
                     onSuccess = { summary ->
-                        val msg = "Exported ${summary.totalCount} entries " +
+                        val msg = "Exported ${summary.totalCount} playable entries " +
                             "(Live: ${summary.liveCount}, Movies: ${summary.movieCount}, Series: ${summary.seriesCount}) " +
                             "to ${summary.savedLocation}"
                         state.copy(
                             isExportingM3u = false,
+                            exportProgressText = null,
                             lastExportSummary = msg,
                             statusMessage = msg
                         )
@@ -876,6 +889,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                     onFailure = { err ->
                         state.copy(
                             isExportingM3u = false,
+                            exportProgressText = null,
                             statusMessage = err.localizedMessage ?: "Failed to export MAC portal to M3U."
                         )
                     }

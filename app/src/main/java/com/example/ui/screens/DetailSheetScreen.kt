@@ -38,13 +38,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -58,6 +63,7 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
+import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -68,11 +74,13 @@ import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
+import kotlinx.coroutines.delay
 
 @Composable
 fun MediaDetailScreen(
     item: MediaItemEntity,
     relatedItems: List<MediaItemEntity>,
+    isPlayerOpen: Boolean,
     isItemLocked: (MediaItemEntity) -> Boolean,
     onPlay: (MediaItemEntity) -> Unit,
     onPlayFromStart: (MediaItemEntity) -> Unit,
@@ -82,6 +90,22 @@ fun MediaDetailScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val playButtonFocusRequester = remember(item.id) { FocusRequester() }
+    var wasPlayerOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(item.id) {
+        delay(60L)
+        runCatching { playButtonFocusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(isPlayerOpen) {
+        if (wasPlayerOpen && !isPlayerOpen) {
+            delay(70L)
+            runCatching { playButtonFocusRequester.requestFocus() }
+        }
+        wasPlayerOpen = isPlayerOpen
+    }
 
     val hasResume = item.hasResumePosition
     val resumeMeta = remember(item.lastPositionMs, item.durationMs) {
@@ -117,6 +141,7 @@ fun MediaDetailScreen(
                     playButtonText = if (hasResume) "Resume · ${item.formattedResumeTime()}" else "Play Now",
                     resumeProgressFraction = if (hasResume) item.progressFraction else 0f,
                     resumeSummaryText = resumeMeta,
+                    playButtonFocusRequester = playButtonFocusRequester,
                     onPlay = { onPlay(item) },
                     onStartOver = if (hasResume) {
                         { onPlayFromStart(item) }
@@ -163,6 +188,7 @@ fun MediaDetailScreen(
 fun SeriesDetailScreen(
     series: SeriesGroup,
     isLoadingEpisodes: Boolean,
+    isPlayerOpen: Boolean,
     onPlayEpisode: (MediaItemEntity) -> Unit,
     onPlayEpisodeFromStart: (MediaItemEntity) -> Unit,
     onExternalPlayEpisode: (MediaItemEntity) -> Unit,
@@ -170,6 +196,26 @@ fun SeriesDetailScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    val focusRegistry = remember(series.seriesName) { mutableMapOf<String, FocusRequester>() }
+    val playButtonFocusRequester = rememberRegisteredFocusRequester("series_header_play", focusRegistry)
+    var lastLaunchedKey by remember(series.seriesName) { mutableStateOf("series_header_play") }
+    var wasPlayerOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(series.seriesName) {
+        delay(60L)
+        runCatching { playButtonFocusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(isPlayerOpen) {
+        if (wasPlayerOpen && !isPlayerOpen) {
+            delay(70L)
+            runCatching {
+                focusRegistry[lastLaunchedKey]?.requestFocus() ?: playButtonFocusRequester.requestFocus()
+            }
+        }
+        wasPlayerOpen = isPlayerOpen
+    }
 
     val seasonsMap = remember(series) { series.seasons }
     val seasonNumbers = remember(seasonsMap) { seasonsMap.keys.toList() }
@@ -219,9 +265,16 @@ fun SeriesDetailScreen(
                     },
                     resumeProgressFraction = if (hasResume) primaryEp.progressFraction else 0f,
                     resumeSummaryText = resumeMeta,
-                    onPlay = { onPlayEpisode(primaryEp) },
+                    playButtonFocusRequester = playButtonFocusRequester,
+                    onPlay = {
+                        lastLaunchedKey = "series_header_play"
+                        onPlayEpisode(primaryEp)
+                    },
                     onStartOver = if (hasResume) {
-                        { onPlayEpisodeFromStart(primaryEp) }
+                        {
+                            lastLaunchedKey = "series_header_play"
+                            onPlayEpisodeFromStart(primaryEp)
+                        }
                     } else {
                         null
                     },
@@ -283,17 +336,32 @@ fun SeriesDetailScreen(
 
             // Episodes List
             items(episodesInSeason, key = { "ep_${it.id}" }) { episode ->
+                val epKey = "ep_${episode.id}"
+                val epFocusRequester = rememberRegisteredFocusRequester(epKey, focusRegistry)
+                var epFocused by remember { mutableStateOf(false) }
                 Surface(
-                    onClick = { onPlayEpisode(episode) },
+                    onClick = {
+                        lastLaunchedKey = epKey
+                        onPlayEpisode(episode)
+                    },
                     shape = RoundedCornerShape(10.dp),
-                    color = CharcoalSurface,
+                    color = if (epFocused) HighCardSurface else CharcoalSurface,
                     border = BorderStroke(
-                        1.dp,
-                        if (episode.hasResumePosition) NetflixCrimson.copy(alpha = 0.65f) else SubtleBorder
+                        width = if (epFocused) 2.dp else 1.dp,
+                        color = when {
+                            epFocused -> PureWhite
+                            episode.hasResumePosition -> NetflixCrimson.copy(alpha = 0.65f)
+                            else -> SubtleBorder
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .focusRequester(epFocusRequester)
+                        .onFocusChanged {
+                            epFocused = it.isFocused
+                            if (it.isFocused) lastLaunchedKey = epKey
+                        }
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(
@@ -420,6 +488,7 @@ private fun DetailHeaderBanner(
     playButtonText: String,
     resumeProgressFraction: Float,
     resumeSummaryText: String?,
+    playButtonFocusRequester: FocusRequester,
     onPlay: () -> Unit,
     onStartOver: (() -> Unit)?,
     onExternalPlay: () -> Unit,
@@ -546,6 +615,7 @@ private fun DetailHeaderBanner(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .focusRequester(playButtonFocusRequester)
                     .testTag("detail_play_button")
             ) {
                 Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = null)
