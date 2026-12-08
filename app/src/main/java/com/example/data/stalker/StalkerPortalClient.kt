@@ -50,7 +50,11 @@ data class StalkerSession(
 data class StalkerSyncResult(
     val endpointUrl: String,
     val items: List<MediaItemEntity>
-)
+) {
+    val liveCount: Int get() = items.count { it.contentType == ContentType.LIVE_TV }
+    val movieCount: Int get() = items.count { it.contentType == ContentType.MOVIE }
+    val seriesCount: Int get() = items.count { it.contentType == ContentType.SERIES }
+}
 
 data class StalkerResolvedStream(
     val streamUrl: String,
@@ -102,6 +106,70 @@ class StalkerPortalClient {
             }
             return cleaned
         }
+
+        /**
+         * Strips UTF-8 BOM, whitespace, or leading PHP warning/notice text before the opening JSON brace.
+         */
+        fun extractJsonObjectSubstring(rawBody: String): String {
+            val cleaned = rawBody.trimStart('\uFEFF').trim()
+            val startIdx = cleaned.indexOf('{')
+            if (startIdx == -1) {
+                throw IOException("Portal returned non-JSON response")
+            }
+            return cleaned.substring(startIdx)
+        }
+
+        /**
+         * Safely parses a Stalker JSON object even if the PHP portal prepends a UTF-8 BOM,
+         * whitespace, or PHP warning/notice text before the opening brace.
+         */
+        fun parsePortalJsonSafely(rawBody: String): JSONObject =
+            JSONObject(extractJsonObjectSubstring(rawBody))
+
+        /**
+         * Extracts Stalker `js.data` / `js` item arrays robustly, including PHP associative
+         * JSON objects (`{"0": {...}, "2": {...}}`) emitted when PHP `array_filter()` runs on VOD/Series lists.
+         */
+        fun extractDataArrayFromJson(json: JSONObject): JSONArray {
+            val jsAny = json.opt("js")
+            when (jsAny) {
+                is JSONArray -> return jsAny
+                is JSONObject -> {
+                    val dataAny = jsAny.opt("data")
+                    when (dataAny) {
+                        is JSONArray -> return dataAny
+                        is JSONObject -> return jsonObjectValuesToArray(dataAny)
+                    }
+                    // Some portals put category/item maps directly under `js` as {"0": {...}, "1": {...}}
+                    val directItems = jsonObjectValuesToArray(jsAny)
+                    if (directItems.length() > 0) return directItems
+                }
+            }
+            return JSONArray()
+        }
+
+        private fun jsonObjectValuesToArray(obj: JSONObject): JSONArray {
+            val out = JSONArray()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val child = obj.optJSONObject(key)
+                if (child != null) {
+                    out.put(child)
+                }
+            }
+            return out
+        }
+
+        fun isTruthyRawValue(raw: Any?): Boolean = when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toInt() == 1
+            is String -> raw.trim().equals("1", ignoreCase = true) ||
+                raw.trim().equals("true", ignoreCase = true)
+            else -> false
+        }
+
+        fun isTruthyFlag(obj: JSONObject, key: String): Boolean = isTruthyRawValue(obj.opt(key))
 
         fun generateRandomMagMac(): String {
             val bytes = List(3) { "%02X".format(Random.nextInt(0, 256)) }
@@ -407,13 +475,26 @@ class StalkerPortalClient {
         val liveGenres = fetchGenresMap(session, type = "itv", action = "get_genres")
         allItems += fetchLiveChannels(session, playlistId, baseHost, liveGenres)
 
-        // 2. VOD Movies (handles portals that mix series inside VOD via is_series == 1)
+        // 2. VOD Movies (handles portals that mix series inside VOD via is_series == 1, plus per-category fallback)
         val vodGenres = fetchGenresMap(session, type = "vod", action = "get_categories")
-        allItems += fetchVodItems(session, playlistId, baseHost, vodGenres, maxPages = 5)
+            .ifEmpty { fetchGenresMap(session, type = "vod", action = "get_genres") }
+        val vodAndMixedSeries = fetchVodItems(session, playlistId, baseHost, vodGenres, maxPages = 5)
+        allItems += vodAndMixedSeries
 
-        // 3. Series Catalog
+        // 3. Dedicated Series Catalog (deduplicated against any series already returned inside VOD)
+        val existingSeriesKeys = vodAndMixedSeries
+            .filter { it.contentType == ContentType.SERIES }
+            .mapTo(HashSet()) { it.stalkerMovieId.ifBlank { it.seriesName.lowercase() } }
         val seriesGenres = fetchGenresMap(session, type = "series", action = "get_categories")
-        allItems += fetchSeriesCatalog(session, playlistId, baseHost, seriesGenres, maxPages = 4)
+            .ifEmpty { fetchGenresMap(session, type = "series", action = "get_genres") }
+        allItems += fetchSeriesCatalog(
+            session = session,
+            playlistId = playlistId,
+            baseHost = baseHost,
+            genres = seriesGenres,
+            maxPages = 4,
+            existingSeriesKeys = existingSeriesKeys
+        )
 
         if (allItems.isEmpty()) {
             throw IOException(
@@ -792,16 +873,16 @@ class StalkerPortalClient {
     }
 
     private fun fetchGenresMap(session: StalkerSession, type: String, action: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
+        val map = linkedMapOf<String, String>()
         runCatching {
             val url = "${session.endpointUrl}?type=$type&action=$action&JsHttpRequest=1-xml"
             val json = executeAuthedGet(url, session)
-            val arr = json.optJSONArray("js") ?: return@runCatching
+            val arr = extractDataArray(json)
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id")
-                val title = obj.optString("title").ifBlank { obj.optString("alias") }
-                if (id.isNotBlank() && title.isNotBlank() && title != "*") {
+                val id = obj.optString("id").trim()
+                val title = firstNonBlankField(obj, "title", "name", "alias")
+                if (id.isNotBlank() && id != "*" && title.isNotBlank() && title != "*") {
                     map[id] = title
                 }
             }
@@ -896,161 +977,45 @@ class StalkerPortalClient {
         val result = mutableListOf<MediaItemEntity>()
         val seenIds = HashSet<String>()
 
-        fun parseVodPage(categoryId: String, page: Int): List<MediaItemEntity> {
-            return runCatching {
-                val url =
-                    "${session.endpointUrl}?type=vod&action=get_ordered_list&category=${urlEncode(categoryId)}&sortby=added&p=$page&JsHttpRequest=1-xml"
-                val json = executeAuthedGet(url, session)
-                val arr = extractDataArray(json)
-                val parsed = mutableListOf<MediaItemEntity>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val title = obj.optString("name").trim()
-                    val rawCmd = obj.optString("cmd").trim()
-                    val itemId = obj.optString("id").trim()
-                    if (title.isBlank()) continue
+        fun parseVodArray(arr: JSONArray, categoryId: String): List<MediaItemEntity> {
+            val parsed = mutableListOf<MediaItemEntity>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = firstNonBlankField(obj, "name", "o_name", "title")
+                val rawCmd = obj.optString("cmd").trim()
+                val itemId = obj.optString("id").trim()
+                if (title.isBlank()) continue
 
-                    val isSeriesFlag = obj.optInt("is_series", 0) == 1
-                    val catId = obj.optString("category_id").ifBlank { if (categoryId != "*") categoryId else "" }
-                    val group = genres[catId]?.takeIf { it.isNotBlank() }
-                        ?: if (isSeriesFlag) "Stalker Series" else "Stalker Movies"
-                    val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
-                    val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
-                    val year = obj.optString("year").trim()
-                    val baseDesc = obj.optString("description").trim()
-                        .ifBlank { "On-demand title from Stalker Portal ($group)." }
-                    val actors = firstNonBlankField(obj, "actors", "cast", "starring")
-                    val director = firstNonBlankField(obj, "director", "directors")
-                    val desc = buildString {
-                        append(baseDesc)
-                        if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
-                            append("\nDirector: ").append(director)
-                        }
-                        if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
-                            append("\nCast: ").append(actors)
-                        }
+                val isSeriesFlag = isTruthyFlag(obj, "is_series") ||
+                    (obj.optJSONArray("series")?.length() ?: 0) > 0
+                val catId = obj.optString("category_id").trim()
+                    .ifBlank { if (categoryId != "*" && categoryId != "0") categoryId else "" }
+                val group = genres[catId]?.takeIf { it.isNotBlank() }
+                    ?: if (isSeriesFlag) "Stalker Series" else "Stalker Movies"
+                val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
+                val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
+                val year = obj.optString("year").trim()
+                val baseDesc = obj.optString("description").trim()
+                    .ifBlank { "On-demand title from Stalker Portal ($group)." }
+                val actors = firstNonBlankField(obj, "actors", "cast", "starring")
+                val director = firstNonBlankField(obj, "director", "directors")
+                val desc = buildString {
+                    append(baseDesc)
+                    if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
+                        append("\nDirector: ").append(director)
                     }
-                    val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
-                    val rating = obj.optString("rating_imdb").takeIf { it.isNotBlank() && it != "0" }
-                        ?.let { "IMDb $it" } ?: if (censored) "18+" else "HD"
-
-                    val dedupeKey = itemId.ifBlank { "${title}_$group" }
-                    if (!seenIds.add(dedupeKey)) continue
-
-                    if (isSeriesFlag) {
-                        parsed.add(
-                            MediaItemEntity(
-                                playlistId = playlistId,
-                                title = "Episode 1",
-                                streamUrl = cleanCmdUrl(rawCmd),
-                                logoUrl = logo,
-                                groupTitle = group,
-                                tvgId = itemId,
-                                contentType = ContentType.SERIES,
-                                seriesName = title,
-                                seasonNumber = 1,
-                                episodeNumber = 1,
-                                year = year,
-                                ratingLabel = rating,
-                                description = desc,
-                                isAdult = censored,
-                                userAgent = MAG_USER_AGENT,
-                                stalkerCmd = rawCmd,
-                                stalkerType = "series",
-                                stalkerMovieId = itemId,
-                                extraHeaders = session.cookieHeader
-                            )
-                        )
-                    } else if (rawCmd.isNotBlank() || itemId.isNotBlank()) {
-                        parsed.add(
-                            MediaItemEntity(
-                                playlistId = playlistId,
-                                title = title,
-                                streamUrl = cleanCmdUrl(rawCmd),
-                                logoUrl = logo,
-                                groupTitle = group,
-                                tvgId = itemId,
-                                contentType = ContentType.MOVIE,
-                                year = year,
-                                ratingLabel = rating,
-                                description = desc,
-                                isAdult = censored,
-                                userAgent = MAG_USER_AGENT,
-                                stalkerCmd = rawCmd,
-                                stalkerType = "vod",
-                                stalkerMovieId = itemId,
-                                extraHeaders = session.cookieHeader
-                            )
-                        )
+                    if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
+                        append("\nCast: ").append(actors)
                     }
                 }
-                parsed
-            }.getOrDefault(emptyList())
-        }
+                val censored = isTruthyFlag(obj, "censored") || isAdultTitleOrGroup(title, group)
+                val rating = obj.optString("rating_imdb").takeIf { it.isNotBlank() && it != "0" }
+                    ?.let { "IMDb $it" } ?: if (censored) "18+" else "HD"
 
-        // Priority 1: Fetch dedicated Kannada / Sandalwood movie categories first so they always appear at the top
-        val kannadaCatIds = genres.entries
-            .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
-            .map { it.key }
-        for (catId in kannadaCatIds.take(4)) {
-            for (page in 1..4) {
-                val pageItems = parseVodPage(catId, page)
-                result += pageItems
-                if (pageItems.size < 14) break
-            }
-        }
+                val dedupeKey = "${if (isSeriesFlag) "s" else "m"}_${itemId.ifBlank { "${title.lowercase()}_$group" }}"
+                if (!seenIds.add(dedupeKey)) continue
 
-        // Priority 2: General recent VOD movies across all categories
-        for (page in 1..maxPages) {
-            val pageItems = parseVodPage("*", page)
-            result += pageItems
-            if (pageItems.size < 14) break
-        }
-        return result
-    }
-
-    private fun fetchSeriesCatalog(
-        session: StalkerSession,
-        playlistId: Long,
-        baseHost: String,
-        genres: Map<String, String>,
-        maxPages: Int
-    ): List<MediaItemEntity> {
-        val result = mutableListOf<MediaItemEntity>()
-        for (page in 1..maxPages) {
-            val pageItems = runCatching {
-                val url =
-                    "${session.endpointUrl}?type=series&action=get_ordered_list&category=*&sortby=added&p=$page&JsHttpRequest=1-xml"
-                val json = executeAuthedGet(url, session)
-                val arr = extractDataArray(json)
-                val parsed = mutableListOf<MediaItemEntity>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val title = obj.optString("name").trim()
-                    val itemId = obj.optString("id").trim()
-                    val rawCmd = obj.optString("cmd").trim()
-                    if (title.isBlank()) continue
-
-                    val catId = obj.optString("category_id")
-                    val group = genres[catId]?.takeIf { it.isNotBlank() } ?: "Stalker Series"
-                    val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
-                    val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
-                    val year = obj.optString("year").trim()
-                    val baseDesc = obj.optString("description").trim()
-                        .ifBlank { "TV Series from Stalker Portal ($group). Open to load all seasons & episodes." }
-                    val actors = firstNonBlankField(obj, "actors", "cast", "starring")
-                    val director = firstNonBlankField(obj, "director", "directors")
-                    val desc = buildString {
-                        append(baseDesc)
-                        if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
-                            append("\nDirector: ").append(director)
-                        }
-                        if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
-                            append("\nCast: ").append(actors)
-                        }
-                    }
-                    val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
-
+                if (isSeriesFlag) {
                     parsed.add(
                         MediaItemEntity(
                             playlistId = playlistId,
@@ -1064,7 +1029,7 @@ class StalkerPortalClient {
                             seasonNumber = 1,
                             episodeNumber = 1,
                             year = year,
-                            ratingLabel = if (censored) "18+" else "SERIES",
+                            ratingLabel = rating,
                             description = desc,
                             isAdult = censored,
                             userAgent = MAG_USER_AGENT,
@@ -1074,12 +1039,226 @@ class StalkerPortalClient {
                             extraHeaders = session.cookieHeader
                         )
                     )
+                } else if (rawCmd.isNotBlank() || itemId.isNotBlank()) {
+                    parsed.add(
+                        MediaItemEntity(
+                            playlistId = playlistId,
+                            title = title,
+                            streamUrl = cleanCmdUrl(rawCmd),
+                            logoUrl = logo,
+                            groupTitle = group,
+                            tvgId = itemId,
+                            contentType = ContentType.MOVIE,
+                            year = year,
+                            ratingLabel = rating,
+                            description = desc,
+                            isAdult = censored,
+                            userAgent = MAG_USER_AGENT,
+                            stalkerCmd = rawCmd,
+                            stalkerType = "vod",
+                            stalkerMovieId = itemId,
+                            extraHeaders = session.cookieHeader
+                        )
+                    )
                 }
-                parsed
-            }.getOrDefault(emptyList())
+            }
+            return parsed
+        }
 
+        fun fetchVodPageWithFallbacks(categoryId: String, page: Int): Pair<Int, List<MediaItemEntity>> {
+            val encCat = urlEncode(categoryId)
+            val candidateUrls = listOf(
+                "${session.endpointUrl}?type=vod&action=get_ordered_list&category=$encCat&movie_id=0&season_id=0&episode_id=0&sortby=added&p=$page&JsHttpRequest=1-xml",
+                "${session.endpointUrl}?type=vod&action=get_ordered_list&category=$encCat&movie_id=0&season_id=0&episode_id=0&p=$page&JsHttpRequest=1-xml",
+                "${session.endpointUrl}?type=vod&action=get_ordered_list&genre=$encCat&sortby=added&p=$page&JsHttpRequest=1-xml"
+            )
+            for (url in candidateUrls) {
+                val arr = runCatching { extractDataArray(executeAuthedGet(url, session)) }
+                    .getOrDefault(JSONArray())
+                if (arr.length() > 0) {
+                    return arr.length() to parseVodArray(arr, categoryId)
+                }
+            }
+            return 0 to emptyList()
+        }
+
+        // Priority 1: Fetch dedicated Kannada / Sandalwood movie categories first so they always appear at the top
+        val kannadaCatIds = genres.entries
+            .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
+            .map { it.key }
+        for (catId in kannadaCatIds.take(4)) {
+            for (page in 1..3) {
+                val (rawCount, pageItems) = fetchVodPageWithFallbacks(catId, page)
+                result += pageItems
+                if (rawCount < 14) break
+            }
+        }
+
+        // Priority 2: Global recent VOD movies across all categories (tries "*" then "0")
+        var globalCount = 0
+        for (page in 1..maxPages) {
+            val (rawCount, pageItems) = fetchVodPageWithFallbacks("*", page)
             result += pageItems
-            if (pageItems.size < 14) break
+            globalCount += pageItems.size
+            if (rawCount < 14) break
+        }
+        if (globalCount == 0) {
+            for (page in 1..maxPages) {
+                val (rawCount, pageItems) = fetchVodPageWithFallbacks("0", page)
+                result += pageItems
+                globalCount += pageItems.size
+                if (rawCount < 14) break
+            }
+        }
+
+        // Priority 3: Per-category fallback for MAC portals (Xtream-UI / XUI / Ministra) that return empty on category=*
+        if (result.count { it.contentType == ContentType.MOVIE } < 10 && genres.isNotEmpty()) {
+            val orderedCatIds = genres.entries
+                .filter { (id, title) -> id !in kannadaCatIds && !title.equals("All", ignoreCase = true) }
+                .sortedBy { (_, title) -> if (CatalogPriority.isKannadaGroup(title)) 0 else 1 }
+                .map { it.key }
+            for (catId in orderedCatIds.take(12)) {
+                for (page in 1..2) {
+                    val (rawCount, pageItems) = fetchVodPageWithFallbacks(catId, page)
+                    result += pageItems
+                    if (rawCount < 14) break
+                }
+                if (result.size >= 140) break
+            }
+        }
+        return result
+    }
+
+    private fun fetchSeriesCatalog(
+        session: StalkerSession,
+        playlistId: Long,
+        baseHost: String,
+        genres: Map<String, String>,
+        maxPages: Int,
+        existingSeriesKeys: MutableSet<String> = HashSet()
+    ): List<MediaItemEntity> {
+        val result = mutableListOf<MediaItemEntity>()
+
+        fun parseSeriesArray(arr: JSONArray, categoryId: String): List<MediaItemEntity> {
+            val parsed = mutableListOf<MediaItemEntity>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = firstNonBlankField(obj, "name", "o_name", "title")
+                val itemId = obj.optString("id").trim()
+                val rawCmd = obj.optString("cmd").trim()
+                if (title.isBlank()) continue
+
+                val dedupeKey = itemId.ifBlank { title.lowercase() }
+                if (!existingSeriesKeys.add(dedupeKey)) continue
+
+                val catId = obj.optString("category_id").trim()
+                    .ifBlank { if (categoryId != "*" && categoryId != "0") categoryId else "" }
+                val group = genres[catId]?.takeIf { it.isNotBlank() } ?: "Stalker Series"
+                val rawLogo = firstNonBlankField(obj, "screenshot_uri", "screenshot", "poster", "pic", "cover", "logo")
+                val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = false)
+                val year = obj.optString("year").trim()
+                val baseDesc = obj.optString("description").trim()
+                    .ifBlank { "TV Series from Stalker Portal ($group). Open to load all seasons & episodes." }
+                val actors = firstNonBlankField(obj, "actors", "cast", "starring")
+                val director = firstNonBlankField(obj, "director", "directors")
+                val desc = buildString {
+                    append(baseDesc)
+                    if (director.isNotBlank() && !baseDesc.contains("Director:", ignoreCase = true)) {
+                        append("\nDirector: ").append(director)
+                    }
+                    if (actors.isNotBlank() && !baseDesc.contains("Cast:", ignoreCase = true)) {
+                        append("\nCast: ").append(actors)
+                    }
+                }
+                val censored = isTruthyFlag(obj, "censored") || isAdultTitleOrGroup(title, group)
+
+                parsed.add(
+                    MediaItemEntity(
+                        playlistId = playlistId,
+                        title = "Episode 1",
+                        streamUrl = cleanCmdUrl(rawCmd),
+                        logoUrl = logo,
+                        groupTitle = group,
+                        tvgId = itemId,
+                        contentType = ContentType.SERIES,
+                        seriesName = title,
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        year = year,
+                        ratingLabel = if (censored) "18+" else "SERIES",
+                        description = desc,
+                        isAdult = censored,
+                        userAgent = MAG_USER_AGENT,
+                        stalkerCmd = rawCmd,
+                        stalkerType = "series",
+                        stalkerMovieId = itemId,
+                        extraHeaders = session.cookieHeader
+                    )
+                )
+            }
+            return parsed
+        }
+
+        fun fetchSeriesPageWithFallbacks(categoryId: String, page: Int): Pair<Int, List<MediaItemEntity>> {
+            val encCat = urlEncode(categoryId)
+            val candidateUrls = listOf(
+                "${session.endpointUrl}?type=series&action=get_ordered_list&category=$encCat&movie_id=0&season_id=0&episode_id=0&sortby=added&p=$page&JsHttpRequest=1-xml",
+                "${session.endpointUrl}?type=series&action=get_ordered_list&category=$encCat&movie_id=0&season_id=0&episode_id=0&p=$page&JsHttpRequest=1-xml",
+                "${session.endpointUrl}?type=series&action=get_ordered_list&category=$encCat&p=$page&JsHttpRequest=1-xml"
+            )
+            for (url in candidateUrls) {
+                val arr = runCatching { extractDataArray(executeAuthedGet(url, session)) }
+                    .getOrDefault(JSONArray())
+                if (arr.length() > 0) {
+                    return arr.length() to parseSeriesArray(arr, categoryId)
+                }
+            }
+            return 0 to emptyList()
+        }
+
+        // Priority 1: Kannada series categories first
+        val kannadaCatIds = genres.entries
+            .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
+            .map { it.key }
+        for (catId in kannadaCatIds.take(3)) {
+            for (page in 1..2) {
+                val (rawCount, pageItems) = fetchSeriesPageWithFallbacks(catId, page)
+                result += pageItems
+                if (rawCount < 14) break
+            }
+        }
+
+        // Priority 2: Global series list (tries "*" then "0")
+        var globalCount = 0
+        for (page in 1..maxPages) {
+            val (rawCount, pageItems) = fetchSeriesPageWithFallbacks("*", page)
+            result += pageItems
+            globalCount += pageItems.size
+            if (rawCount < 14) break
+        }
+        if (globalCount == 0) {
+            for (page in 1..maxPages) {
+                val (rawCount, pageItems) = fetchSeriesPageWithFallbacks("0", page)
+                result += pageItems
+                globalCount += pageItems.size
+                if (rawCount < 14) break
+            }
+        }
+
+        // Priority 3: Per-category fallback when portal returns empty for category=*
+        if (result.size < 10 && genres.isNotEmpty()) {
+            val orderedCatIds = genres.entries
+                .filter { (id, title) -> id !in kannadaCatIds && !title.equals("All", ignoreCase = true) }
+                .sortedBy { (_, title) -> if (CatalogPriority.isKannadaGroup(title)) 0 else 1 }
+                .map { it.key }
+            for (catId in orderedCatIds.take(12)) {
+                for (page in 1..2) {
+                    val (rawCount, pageItems) = fetchSeriesPageWithFallbacks(catId, page)
+                    result += pageItems
+                    if (rawCount < 14) break
+                }
+                if (result.size >= 100) break
+            }
         }
         return result
     }
@@ -1087,13 +1266,7 @@ class StalkerPortalClient {
     private fun extractFirstInt(text: String): Int? =
         Regex("\\d+").find(text)?.value?.toIntOrNull()
 
-    private fun extractDataArray(json: JSONObject): JSONArray {
-        val jsObj = json.optJSONObject("js")
-        if (jsObj != null) {
-            return jsObj.optJSONArray("data") ?: JSONArray()
-        }
-        return json.optJSONArray("js") ?: JSONArray()
-    }
+    private fun extractDataArray(json: JSONObject): JSONArray = extractDataArrayFromJson(json)
 
     private fun isAdultTitleOrGroup(title: String, group: String): Boolean {
         val lower = "${title.lowercase()} ${group.lowercase()}"
@@ -1185,11 +1358,8 @@ class StalkerPortalClient {
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}")
             }
-            val body = response.body?.string().orEmpty().trim()
-            if (body.isEmpty() || !body.startsWith("{")) {
-                throw IOException("Portal returned non-JSON response")
-            }
-            return JSONObject(body)
+            val body = response.body?.string().orEmpty()
+            return parsePortalJsonSafely(body)
         }
     }
 
@@ -1225,11 +1395,8 @@ class StalkerPortalClient {
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}")
             }
-            val body = response.body?.string().orEmpty().trim()
-            if (body.isEmpty() || !body.startsWith("{")) {
-                throw IOException("Non-JSON response from portal endpoint")
-            }
-            return JSONObject(body)
+            val body = response.body?.string().orEmpty()
+            return parsePortalJsonSafely(body)
         }
     }
 

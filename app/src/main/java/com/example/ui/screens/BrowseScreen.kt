@@ -107,10 +107,19 @@ fun BrowseScreen(
         if (cat.isNullOrBlank()) uiState.seriesGroups else uiState.seriesGroups.filter { it.groupTitle == cat }
     }
 
-    if (uiState.allItems.isEmpty()) {
+    val isCurrentTabEmpty = when (destination) {
+        AppDestination.MOVIES -> uiState.movieItems.isEmpty()
+        AppDestination.SERIES -> uiState.seriesGroups.isEmpty()
+        AppDestination.LIVE_TV -> uiState.liveItems.isEmpty()
+        else -> uiState.allItems.isEmpty()
+    }
+
+    if (isCurrentTabEmpty) {
         Column(modifier = modifier.fillMaxSize()) {
             topOverlay?.invoke()
             EmptyCatalogView(
+                destination = destination,
+                hasAnyCatalogItems = uiState.allItems.isNotEmpty(),
                 onOpenPlaylists = onOpenPlaylists,
                 modifier = Modifier.weight(1f)
             )
@@ -127,7 +136,16 @@ fun BrowseScreen(
         pool.firstOrNull { !isItemLocked(it) } ?: pool.firstOrNull() ?: uiState.allItems.first()
     }
 
-    val heroItem = if (isWideScreen && uiState.focusedSpotlightItem != null) {
+    val focusedSpotlightMatchesTab = uiState.focusedSpotlightItem?.let { focused ->
+        when (destination) {
+            AppDestination.LIVE_TV -> focused.contentType == ContentType.LIVE_TV
+            AppDestination.MOVIES -> focused.contentType == ContentType.MOVIE
+            AppDestination.SERIES -> focused.contentType == ContentType.SERIES
+            else -> true
+        }
+    } ?: false
+
+    val heroItem = if (isWideScreen && focusedSpotlightMatchesTab && uiState.focusedSpotlightItem != null) {
         uiState.focusedSpotlightItem
     } else {
         defaultHeroItem
@@ -165,11 +183,15 @@ fun BrowseScreen(
         }
     }
 
-    val heroHeight = remember(isWideScreen, screenHeight) {
+    val heroHeight = remember(isWideScreen, screenHeight, destination) {
         if (isWideScreen) {
-            (screenHeight - 40.dp).coerceIn(390.dp, 540.dp)
+            if (destination == AppDestination.HOME) {
+                (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
+            } else {
+                (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
+            }
         } else {
-            470.dp
+            450.dp
         }
     }
 
@@ -181,6 +203,17 @@ fun BrowseScreen(
     }
     val groupedSeries = remember(filteredSeries) {
         filteredSeries.groupBy { it.groupTitle }
+    }
+
+    val isCategoryFiltered = !uiState.selectedCategoryFilter.isNullOrBlank()
+    val homeLiveGroups = remember(groupedLive, isCategoryFiltered) {
+        if (isCategoryFiltered) groupedLive.entries.toList() else groupedLive.entries.take(6)
+    }
+    val homeMovieGroups = remember(groupedMovies, isCategoryFiltered) {
+        if (isCategoryFiltered) groupedMovies.entries.toList() else groupedMovies.entries.take(6)
+    }
+    val homeSeriesGroups = remember(groupedSeries, isCategoryFiltered) {
+        if (isCategoryFiltered) groupedSeries.entries.toList() else groupedSeries.entries.take(6)
     }
 
     val listState = rememberLazyListState()
@@ -458,9 +491,105 @@ fun BrowseScreen(
             }
         }
 
+        // Featured Movies Swimlane near the top of Home so Movies are never buried under Live TV rows
+        if (destination == AppDestination.HOME &&
+            uiState.movieItems.isNotEmpty() &&
+            uiState.selectedCategoryFilter == null
+        ) {
+            val featuredMovies = uiState.movieItems.take(24)
+            item(key = "home_featured_movies") {
+                Column {
+                    NetflixSwimlaneHeader(
+                        title = "Movies For You",
+                        badge = "${uiState.movieItems.size} FILMS"
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(featuredMovies, key = { "home_feat_movie_${it.id}" }) { movie ->
+                            val cardKey = "home_feat_movie_${movie.id}"
+                            val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
+                            MediaPosterCard(
+                                item = movie,
+                                isLocked = isItemLocked(movie),
+                                isWidescreen = false,
+                                showProgress = movie.hasResumePosition,
+                                subtitleOverride = if (movie.hasResumePosition) {
+                                    "Resume ${movie.formattedResumeTime()}"
+                                } else {
+                                    null
+                                },
+                                onFocused = {
+                                    lastNavigatedCardKey = cardKey
+                                    onCardFocused(movie)
+                                },
+                                onClick = {
+                                    lastNavigatedCardKey = cardKey
+                                    onMediaClick(movie)
+                                },
+                                modifier = Modifier.focusRequester(cardRequester)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Featured Series Swimlane near the top of Home so Series are immediately discoverable on TV
+        if (destination == AppDestination.HOME &&
+            uiState.seriesGroups.isNotEmpty() &&
+            uiState.selectedCategoryFilter == null
+        ) {
+            val featuredSeries = uiState.seriesGroups.take(24)
+            item(key = "home_featured_series") {
+                Column {
+                    NetflixSwimlaneHeader(
+                        title = "Series & Shows",
+                        badge = "${uiState.seriesGroups.size} SERIES"
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(featuredSeries, key = { "home_feat_series_${it.seriesName}" }) { series ->
+                            val cardKey = "home_feat_series_${series.seriesName}"
+                            val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
+                            val seasonCount = series.seasons.size
+                            val epCount = series.episodes.size
+                            val primaryEp = series.primaryEpisode
+                            val subtitle = if (primaryEp.hasResumePosition) {
+                                "Resume S${primaryEp.seasonNumber}:E${primaryEp.episodeNumber}"
+                            } else {
+                                "${seasonCount}S · $epCount Eps"
+                            }
+                            MediaPosterCard(
+                                item = primaryEp,
+                                isLocked = isSeriesLocked(series),
+                                isWidescreen = false,
+                                showProgress = primaryEp.hasResumePosition,
+                                titleOverride = series.seriesName,
+                                subtitleOverride = subtitle,
+                                onFocused = {
+                                    lastNavigatedCardKey = cardKey
+                                    onCardFocused(primaryEp)
+                                },
+                                onClick = {
+                                    lastNavigatedCardKey = cardKey
+                                    onSeriesClick(series)
+                                },
+                                modifier = Modifier.focusRequester(cardRequester)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Live TV Category Swimlanes — clicking any Live channel card plays it directly!
         if (destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) {
-            groupedLive.forEach { (groupName, channels) ->
+            val liveEntries = if (destination == AppDestination.HOME) homeLiveGroups else groupedLive.entries.toList()
+            liveEntries.forEach { (groupName, channels) ->
                 item(key = "live_group_$groupName") {
                     Column {
                         NetflixSwimlaneHeader(
@@ -471,8 +600,8 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(channels, key = { "live_${it.id}" }) { channel ->
-                                val cardKey = "live_${channel.id}"
+                            items(channels, key = { "live_${groupName}_${it.id}" }) { channel ->
+                                val cardKey = "live_${groupName}_${channel.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = channel,
@@ -497,7 +626,8 @@ fun BrowseScreen(
 
         // Movies Category Swimlanes (shows progress bar & resume label if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.MOVIES) {
-            groupedMovies.forEach { (groupName, movies) ->
+            val movieEntries = if (destination == AppDestination.HOME) homeMovieGroups else groupedMovies.entries.toList()
+            movieEntries.forEach { (groupName, movies) ->
                 item(key = "movie_group_$groupName") {
                     Column {
                         NetflixSwimlaneHeader(
@@ -508,8 +638,8 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(movies, key = { "movie_${it.id}" }) { movie ->
-                                val cardKey = "movie_${movie.id}"
+                            items(movies, key = { "movie_${groupName}_${it.id}" }) { movie ->
+                                val cardKey = "movie_${groupName}_${movie.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = movie,
@@ -540,7 +670,8 @@ fun BrowseScreen(
 
         // Series Category Swimlanes (shows resume progress & episode badge if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.SERIES) {
-            groupedSeries.forEach { (groupName, shows) ->
+            val seriesEntries = if (destination == AppDestination.HOME) homeSeriesGroups else groupedSeries.entries.toList()
+            seriesEntries.forEach { (groupName, shows) ->
                 item(key = "series_group_$groupName") {
                     Column {
                         NetflixSwimlaneHeader(
@@ -551,8 +682,8 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(shows, key = { "series_${it.seriesName}" }) { series ->
-                                val cardKey = "series_${series.seriesName}"
+                            items(shows, key = { "series_${groupName}_${it.seriesName}" }) { series ->
+                                val cardKey = "series_${groupName}_${series.seriesName}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 val seasonCount = series.seasons.size
                                 val epCount = series.episodes.size
@@ -590,9 +721,40 @@ fun BrowseScreen(
 
 @Composable
 private fun EmptyCatalogView(
+    destination: AppDestination,
+    hasAnyCatalogItems: Boolean,
     onOpenPlaylists: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val (headline, subtitle, buttonLabel) = when {
+        hasAnyCatalogItems && destination == AppDestination.MOVIES -> Triple(
+            "No Movies Synced Yet",
+            "Your active MAC portal or M3U source did not return VOD movies yet. Open Sources and tap Refresh on your portal to re-sync Movies & Series.",
+            "Open Sources & Refresh"
+        )
+        hasAnyCatalogItems && destination == AppDestination.SERIES -> Triple(
+            "No Series Synced Yet",
+            "Your active MAC portal or M3U source did not return TV series yet. Open Sources and tap Refresh on your portal to re-sync Series.",
+            "Open Sources & Refresh"
+        )
+        hasAnyCatalogItems && destination == AppDestination.LIVE_TV -> Triple(
+            "No Live TV Channels Found",
+            "Your active sources do not contain Live TV channels. Open Sources to add or enable a Live TV portal or M3U link.",
+            "Manage Sources"
+        )
+        else -> Triple(
+            "Your StreamFlix Catalog Is Empty",
+            "Connect an M3U/M3U8 link or Stalker MAG Portal to browse Live TV, Movies, and Series.",
+            "Add M3U or Stalker Portal"
+        )
+    }
+
+    val emptyIcon = when (destination) {
+        AppDestination.MOVIES -> StreamFlixIcons.Movie
+        AppDestination.SERIES -> StreamFlixIcons.Tv
+        else -> StreamFlixIcons.LiveTv
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -604,18 +766,18 @@ private fun EmptyCatalogView(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Icon(
-                imageVector = StreamFlixIcons.LiveTv,
+                imageVector = emptyIcon,
                 contentDescription = null,
                 tint = NetflixCrimson,
                 modifier = Modifier.size(64.dp)
             )
             Text(
-                text = "Your StreamFlix Catalog Is Empty",
+                text = headline,
                 style = MaterialTheme.typography.headlineMedium,
                 color = PureWhite
             )
             Text(
-                text = "Connect an M3U/M3U8 link or Stalker MAG Portal to browse Live TV, Movies, and Series.",
+                text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = SilverText
             )
@@ -628,7 +790,7 @@ private fun EmptyCatalogView(
             ) {
                 Icon(imageVector = StreamFlixIcons.AddLink, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
-                Text("Add M3U or Stalker Portal", style = MaterialTheme.typography.labelLarge)
+                Text(buttonLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

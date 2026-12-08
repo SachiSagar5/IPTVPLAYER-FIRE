@@ -761,7 +761,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isImportingPlaylist = false,
                     statusMessage = result.fold(
-                        onSuccess = { count -> "Connected Stalker Portal · Synced $count Live/VOD/Series streams!" },
+                        onSuccess = { summary -> "Connected MAC Portal · ${summary.formatBreakdown()}" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to connect Stalker Portal." }
                     )
                 )
@@ -825,7 +825,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isImportingPlaylist = false,
                     statusMessage = result.fold(
-                        onSuccess = { count -> "Source refreshed ($count streams)." },
+                        onSuccess = { summary -> "Source refreshed · ${summary.formatBreakdown()}" },
                         onFailure = { err -> err.localizedMessage ?: "Could not refresh source." }
                     )
                 )

@@ -382,13 +382,21 @@ fun NetflixHeroBillboard(
                 item.title
             }
 
+            val isCompactHero = isWideScreen && heroHeight <= 330.dp
+
             val titleLetterSpacing = when {
+                isCompactHero && displayTitle.length <= 10 -> 5.sp
+                isCompactHero && displayTitle.length <= 18 -> 2.4.sp
+                isCompactHero -> 0.8.sp
                 displayTitle.length <= 10 -> 8.sp
                 displayTitle.length <= 18 -> 3.5.sp
                 else -> 1.2.sp
             }
             val titleFontSize = when {
                 !isWideScreen -> if (displayTitle.length <= 14) 30.sp else 23.sp
+                isCompactHero && displayTitle.length <= 10 -> 28.sp
+                isCompactHero && displayTitle.length <= 20 -> 23.sp
+                isCompactHero -> 19.sp
                 displayTitle.length <= 10 -> 44.sp
                 displayTitle.length <= 20 -> 34.sp
                 else -> 26.sp
@@ -439,13 +447,17 @@ fun NetflixHeroBillboard(
                         .align(Alignment.CenterEnd)
                         .fillMaxWidth(0.47f)
                         .padding(
-                            top = if (topOverlay != null) 46.dp else 18.dp,
-                            end = 36.dp,
-                            bottom = 22.dp
+                            top = if (topOverlay != null) {
+                                if (isCompactHero) 40.dp else 46.dp
+                            } else {
+                                14.dp
+                            },
+                            end = 32.dp,
+                            bottom = if (isCompactHero) 12.dp else 22.dp
                         ),
                     horizontalAlignment = Alignment.Start
                 ) {
-                    // Wide-tracked uppercase display title with subtle crimson accent bar
+                    // Wide-tracked uppercase display title
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -457,27 +469,27 @@ fun NetflixHeroBillboard(
                             letterSpacing = titleLetterSpacing,
                             fontWeight = FontWeight.ExtraBold,
                             color = PureWhite,
-                            maxLines = 2,
+                            maxLines = if (isCompactHero) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactHero) 5.dp else 10.dp))
 
                     Text(
                         text = item.description.ifBlank {
                             "Stream ${displayTitle} in crisp HD with instant playback and multi-audio support on StreamFlix."
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp
+                            fontSize = if (isCompactHero) 12.sp else 13.sp,
+                            lineHeight = if (isCompactHero) 16.sp else 19.sp
                         ),
                         color = PureWhite.copy(alpha = 0.82f),
-                        maxLines = 3,
+                        maxLines = if (isCompactHero) 2 else 3,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactHero) 6.dp else 12.dp))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -502,7 +514,7 @@ fun NetflixHeroBillboard(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactHero) 10.dp else 18.dp))
 
                     // Iconic Glowing Circular Crimson Play CTA + Minimal Glass Utility Icons
                     Row(
@@ -517,7 +529,7 @@ fun NetflixHeroBillboard(
                             modifier = Modifier.testTag("hero_play_button")
                         )
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
 
                         HeroCircleIconAction(
                             icon = if (item.isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
@@ -549,8 +561,11 @@ fun NetflixHeroBillboard(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth(0.50f)
-                            .padding(start = 28.dp, bottom = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                            .padding(
+                                start = 24.dp,
+                                bottom = if (isCompactHero) 12.dp else 20.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactHero) 5.dp else 7.dp)
                     ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -560,8 +575,8 @@ fun NetflixHeroBillboard(
                                 HeroPreviewThumbCard(
                                     item = preview,
                                     isActive = preview.id == item.id,
-                                    width = 108.dp,
-                                    height = 60.dp,
+                                    width = if (isCompactHero) 94.dp else 108.dp,
+                                    height = if (isCompactHero) 52.dp else 60.dp,
                                     onFocused = { onPreviewFocused(preview) },
                                     onClick = { onPreviewClick(preview) }
                                 )

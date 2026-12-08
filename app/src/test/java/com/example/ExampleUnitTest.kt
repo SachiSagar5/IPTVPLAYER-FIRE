@@ -540,6 +540,40 @@ class ExampleUnitTest {
             server.stop()
         }
     }
+
+    @Test
+    fun stalkerClient_sanitizesBomNoticeJsonAndEvaluatesTruthyFlagsAndSyncSummary() {
+        // 1. UTF-8 BOM + PHP notice before JSON body
+        val noisyPayload = "\uFEFF<br /><b>Notice</b>: Undefined index<br />{\"js\":{\"data\":[{\"id\":\"10\",\"name\":\"KGF Chapter 2\",\"is_series\":\"0\"}]}}"
+        val cleaned = StalkerPortalClient.extractJsonObjectSubstring(noisyPayload)
+        assertTrue(cleaned.startsWith("{\"js\":"))
+        assertTrue(cleaned.contains("KGF Chapter 2"))
+
+        // 2. Truthy flag parsing across int, string, and boolean forms emitted by Stalker/Ministra PHP portals
+        assertTrue(StalkerPortalClient.isTruthyRawValue(1))
+        assertTrue(StalkerPortalClient.isTruthyRawValue("1"))
+        assertTrue(StalkerPortalClient.isTruthyRawValue(true))
+        assertTrue(StalkerPortalClient.isTruthyRawValue("true"))
+        assertFalse(StalkerPortalClient.isTruthyRawValue(0))
+        assertFalse(StalkerPortalClient.isTruthyRawValue("0"))
+        assertFalse(StalkerPortalClient.isTruthyRawValue(false))
+        assertFalse(StalkerPortalClient.isTruthyRawValue(null))
+
+        // 3. CatalogSyncSummary counts Live, Movies, and Series accurately
+        val summary = com.example.data.repository.CatalogSyncSummary.fromItems(
+            listOf(
+                MediaItemEntity(playlistId = 1L, title = "Ch 1", streamUrl = "http://a", contentType = ContentType.LIVE_TV),
+                MediaItemEntity(playlistId = 1L, title = "Movie 1", streamUrl = "http://b", contentType = ContentType.MOVIE),
+                MediaItemEntity(playlistId = 1L, title = "Movie 2", streamUrl = "http://c", contentType = ContentType.MOVIE),
+                MediaItemEntity(playlistId = 1L, title = "Show 1", streamUrl = "http://d", contentType = ContentType.SERIES, seriesName = "Show 1")
+            )
+        )
+        assertEquals(4, summary.totalCount)
+        assertEquals(1, summary.liveCount)
+        assertEquals(2, summary.movieCount)
+        assertEquals(1, summary.seriesCount)
+        assertEquals("1 Live · 2 Movies · 1 Series", summary.formatBreakdown())
+    }
 }
 
 

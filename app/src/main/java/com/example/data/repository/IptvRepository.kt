@@ -39,6 +39,29 @@ data class M3uFileExportSummary(
     val m3uText: String
 )
 
+data class CatalogSyncSummary(
+    val totalCount: Int,
+    val liveCount: Int,
+    val movieCount: Int,
+    val seriesCount: Int
+) {
+    fun formatBreakdown(): String = "$liveCount Live · $movieCount Movies · $seriesCount Series"
+
+    companion object {
+        fun fromItems(items: List<MediaItemEntity>): CatalogSyncSummary {
+            val live = items.count { it.contentType == ContentType.LIVE_TV }
+            val movies = items.count { it.contentType == ContentType.MOVIE }
+            val series = items.count { it.contentType == ContentType.SERIES }
+            return CatalogSyncSummary(
+                totalCount = items.size,
+                liveCount = live,
+                movieCount = movies,
+                seriesCount = series
+            )
+        }
+    }
+}
+
 class IptvRepository(
     private val context: Context,
     private val dao: StreamFlixDao,
@@ -123,7 +146,7 @@ class IptvRepository(
         serialNumber: String = "",
         deviceId1: String = "",
         deviceId2: String = ""
-    ): Result<Int> = withContext(Dispatchers.IO) {
+    ): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = portalUrl.trim()
             val normalizedMac = StalkerPortalClient.normalizeMac(rawMacAddress)
@@ -165,7 +188,12 @@ class IptvRepository(
                 val syncResult = stalkerClient.syncCatalog(creds, playlistId)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
-                syncResult.items.size
+                CatalogSyncSummary(
+                    totalCount = syncResult.items.size,
+                    liveCount = syncResult.liveCount,
+                    movieCount = syncResult.movieCount,
+                    seriesCount = syncResult.seriesCount
+                )
             } catch (e: Throwable) {
                 dao.deletePlaylist(playlistId)
                 throw e
@@ -290,7 +318,7 @@ class IptvRepository(
             }
         }
 
-    suspend fun refreshPlaylist(playlistId: Long): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun refreshPlaylist(playlistId: Long): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val playlist = dao.getPlaylistById(playlistId)
                 ?: throw IllegalStateException("Playlist not found.")
@@ -299,7 +327,12 @@ class IptvRepository(
                 val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
-                return@runCatching syncResult.items.size
+                return@runCatching CatalogSyncSummary(
+                    totalCount = syncResult.items.size,
+                    liveCount = syncResult.liveCount,
+                    movieCount = syncResult.movieCount,
+                    seriesCount = syncResult.seriesCount
+                )
             }
 
             val body = when {
@@ -311,7 +344,7 @@ class IptvRepository(
             val parsed = M3uParser.parse(body, playlistId)
             require(parsed.isNotEmpty()) { "Refreshed playlist contained 0 streams." }
             dao.replacePlaylistItems(playlistId, parsed)
-            parsed.size
+            CatalogSyncSummary.fromItems(parsed)
         }
     }
 
