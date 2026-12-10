@@ -233,6 +233,24 @@ class IptvRepository(
         }
     }
 
+    /**
+     * Silently pre-warms a Stalker portal's handshake + get_profile session in the background
+     * so the very first Live TV channel zap skips the 2-round-trip authentication wait.
+     */
+    suspend fun warmUpStalkerSession(playlist: PlaylistEntity) = withContext(Dispatchers.IO) {
+        if (playlist.sourceType != PlaylistSourceType.STALKER_PORTAL || !playlist.isActive) return@withContext
+        runCatching {
+            val session = stalkerClient.authenticate(
+                creds = playlist.toStalkerCredentials(),
+                forceRefresh = false,
+                includeLocalization = false
+            )
+            if (session.endpointUrl.isNotBlank() && session.endpointUrl != playlist.portalEndpoint) {
+                dao.updatePlaylistEndpoint(playlist.id, session.endpointUrl)
+            }
+        }
+    }
+
     suspend fun resolveStreamItemForPlayback(
         item: MediaItemEntity,
         forceRefresh: Boolean = false
@@ -240,6 +258,17 @@ class IptvRepository(
         withContext(Dispatchers.IO) {
             if (!item.isStalkerDynamicLink) {
                 return@withContext Result.success(item)
+            }
+            // IPTVnator fast path: direct non-localhost static Live TV URLs play immediately
+            // without waiting on handshake + create_link (falls back to create_link when forceRefresh=true).
+            if (StalkerPortalClient.canUseDirectStaticLiveUrl(item, forceRefresh)) {
+                val directUrl = StalkerPortalClient.cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
+                return@withContext Result.success(
+                    item.copy(
+                        streamUrl = directUrl,
+                        userAgent = StalkerPortalClient.MAG_PLAYER_USER_AGENT
+                    )
+                )
             }
             runCatching {
                 val playlist = dao.getPlaylistById(item.playlistId)

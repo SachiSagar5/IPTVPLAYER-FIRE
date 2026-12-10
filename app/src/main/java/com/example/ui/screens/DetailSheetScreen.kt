@@ -75,7 +75,7 @@ import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.components.netflixTvFocusable
 import com.example.ui.components.rememberRegisteredFocusRequester
-import com.example.ui.theme.BebasDisplayFamily
+import com.example.ui.theme.OutfitDisplayFamily
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -750,13 +750,14 @@ private fun DetailHeroStage(
                     .fillMaxWidth()
                     .padding(horizontal = horizontalMargin, vertical = 14.dp)
             ) {
-                // Stylized two-tone condensed display title (Crimson top + crisp silver-white subtitle)
+                // Stylized two-tone geometric display title (Crimson top + crisp silver-white subtitle)
                 Text(
                     text = primaryTitle,
-                    fontFamily = BebasDisplayFamily,
-                    fontSize = if (isWide) 46.sp else 36.sp,
-                    lineHeight = if (isWide) 42.sp else 34.sp,
-                    letterSpacing = 1.4.sp,
+                    fontFamily = OutfitDisplayFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = if (isWide) 40.sp else 32.sp,
+                    lineHeight = if (isWide) 44.sp else 36.sp,
+                    letterSpacing = (-0.4).sp,
                     color = NetflixCrimson,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -764,10 +765,11 @@ private fun DetailHeroStage(
                 if (secondaryTitle.isNotBlank()) {
                     Text(
                         text = secondaryTitle,
-                        fontFamily = BebasDisplayFamily,
-                        fontSize = if (isWide) 23.sp else 19.sp,
-                        lineHeight = if (isWide) 24.sp else 20.sp,
-                        letterSpacing = 1.6.sp,
+                        fontFamily = OutfitDisplayFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (isWide) 20.sp else 17.sp,
+                        lineHeight = if (isWide) 24.sp else 21.sp,
+                        letterSpacing = 0.8.sp,
                         color = Color(0xFFE6E6EA),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

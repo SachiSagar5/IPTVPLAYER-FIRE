@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import com.example.data.model.ContentType
@@ -46,22 +48,28 @@ data class StreamBufferConfig(
     val stallWatchdogTimeoutMs: Long
 )
 
+data class StreamRequestProfile(
+    val userAgent: String,
+    val headers: Map<String, String>
+)
+
 object StreamPlayerEngine {
 
-    private const val LIVE_TARGET_OFFSET_MS = 6_000L
-    private const val LIVE_MIN_OFFSET_MS = 2_000L
-    private const val LIVE_MAX_OFFSET_MS = 24_000L
+    private const val LIVE_TARGET_OFFSET_MS = 3_500L
+    private const val LIVE_MIN_OFFSET_MS = 1_500L
+    private const val LIVE_MAX_OFFSET_MS = 20_000L
     private const val INITIAL_BITRATE_ESTIMATE_BPS = 6_000_000L
+    private const val VLC_USER_AGENT = "VLC/3.0.18 LibVLC/3.0.18"
 
     fun bufferConfigFor(contentType: ContentType): StreamBufferConfig = when (contentType) {
         ContentType.LIVE_TV -> StreamBufferConfig(
-            minBufferMs = 25_000,
-            maxBufferMs = 50_000,
-            bufferForPlaybackMs = 1_500,
-            bufferForPlaybackAfterRebufferMs = 2_500,
-            backBufferMs = 12_000,
-            targetBufferBytes = 36 * 1024 * 1024,
-            stallWatchdogTimeoutMs = 12_000L
+            minBufferMs = 15_000,
+            maxBufferMs = 35_000,
+            bufferForPlaybackMs = 500,
+            bufferForPlaybackAfterRebufferMs = 1_500,
+            backBufferMs = 4_000,
+            targetBufferBytes = 20 * 1024 * 1024,
+            stallWatchdogTimeoutMs = 8_000L
         )
 
         ContentType.MOVIE,
@@ -88,7 +96,8 @@ object StreamPlayerEngine {
 
     /**
      * Explicitly identifies HLS / DASH streams (including query-parameter IPTV URLs like
-     * `output=m3u8` or `format=hls`) so ExoPlayer skips slow format probing and starts immediately.
+     * `output=m3u8`, `extension=m3u8`, or `format=hls`) while leaving MPEG-TS (`extension=ts`,
+     * `.ts`, extensionless) as null so they hit our TS-first extractor immediately.
      */
     fun inferMimeType(streamUrl: String): String? {
         val lower = streamUrl.trim().lowercase()
@@ -97,13 +106,96 @@ object StreamPlayerEngine {
             pathOnly.endsWith(".m3u8") ||
                 pathOnly.endsWith(".m3u") ||
                 lower.contains("output=m3u8") ||
+                lower.contains("output=hls") ||
                 lower.contains("type=m3u8") ||
-                lower.contains("format=hls") -> MimeTypes.APPLICATION_M3U8
+                lower.contains("format=hls") ||
+                lower.contains("extension=m3u8") ||
+                lower.contains("extension=hls") -> MimeTypes.APPLICATION_M3U8
 
             pathOnly.endsWith(".mpd") ||
-                lower.contains("format=dash") -> MimeTypes.APPLICATION_MPD
+                lower.contains("format=dash") ||
+                lower.contains("extension=mpd") -> MimeTypes.APPLICATION_MPD
 
             else -> null
+        }
+    }
+
+    /**
+     * Builds progressive HTTP header profiles aligned with 4gray/iptvnator and real MAG250 STBs:
+     * - For Stalker portals:
+     *   - Profile 0: Lavf/58.76.100 (native MAG ffmpeg player UA) + Referer only (no portal Cookie/Auth
+     *     leaked to CDN edge servers that reject Bearer/Cookie headers with 403 or slow stalls).
+     *   - Profile 1: Full MAG QtEmbedded WebKit UA + full portal Cookie/Authorization/X-User-Agent headers.
+     *   - Profile 2: Clean VLC player headers.
+     * - For standard M3U streams:
+     *   - Profile 0: Stream's declared User-Agent (or VLC) + custom M3U headers.
+     *   - Profile 1: Lavf/58.76.100 + Referer.
+     *   - Profile 2: Clean VLC player headers.
+     */
+    fun resolveRequestProfile(item: MediaItemEntity, retryAttempt: Int): StreamRequestProfile {
+        val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
+        val headers = linkedMapOf<String, String>()
+
+        if (item.isStalkerDynamicLink) {
+            return when (retryAttempt) {
+                0 -> {
+                    parsedHeaders["Referer"]?.let { headers["Referer"] = it }
+                    headers["Accept"] = "*/*"
+                    StreamRequestProfile(
+                        userAgent = StalkerPortalClient.MAG_PLAYER_USER_AGENT,
+                        headers = headers
+                    )
+                }
+
+                1 -> {
+                    headers.putAll(parsedHeaders)
+                    if (!headers.containsKey("Accept")) {
+                        headers["Accept"] = "*/*"
+                    }
+                    StreamRequestProfile(
+                        userAgent = StalkerPortalClient.MAG_USER_AGENT,
+                        headers = headers
+                    )
+                }
+
+                else -> {
+                    headers["Accept"] = "*/*"
+                    StreamRequestProfile(
+                        userAgent = VLC_USER_AGENT,
+                        headers = headers
+                    )
+                }
+            }
+        }
+
+        return when (retryAttempt) {
+            0 -> {
+                headers.putAll(parsedHeaders)
+                if (!headers.containsKey("Accept")) {
+                    headers["Accept"] = "*/*"
+                }
+                StreamRequestProfile(
+                    userAgent = item.userAgent.ifBlank { VLC_USER_AGENT },
+                    headers = headers
+                )
+            }
+
+            1 -> {
+                parsedHeaders["Referer"]?.let { headers["Referer"] = it }
+                headers["Accept"] = "*/*"
+                StreamRequestProfile(
+                    userAgent = StalkerPortalClient.MAG_PLAYER_USER_AGENT,
+                    headers = headers
+                )
+            }
+
+            else -> {
+                headers["Accept"] = "*/*"
+                StreamRequestProfile(
+                    userAgent = VLC_USER_AGENT,
+                    headers = headers
+                )
+            }
         }
     }
 
@@ -146,24 +238,15 @@ object StreamPlayerEngine {
         retryAttempt: Int,
         startPositionMs: Long
     ): ExoPlayer {
+        val isLive = item.contentType == ContentType.LIVE_TV
         val bufferConfig = bufferConfigFor(item.contentType)
-        val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
+        val requestProfile = resolveRequestProfile(item, retryAttempt)
         val initialHost = runCatching { Uri.parse(item.streamUrl).host.orEmpty() }.getOrDefault("")
 
-        // Progressive header profiles to defeat IPTV / Stalker / CDN HTTP 403 & stalling issues:
-        // Profile 0: Full portal/M3U headers (redirect-safe host scoping for Cookie & Authorization)
-        // Profile 1: Lavf player UA (native MAG250 ffmpeg UA) + Referer, without portal Cookie/Auth
-        // Profile 2: Clean VLC player UA without custom portal headers
-        val resolvedUserAgent = when (retryAttempt) {
-            0 -> item.userAgent.ifBlank { "VLC/3.0.18 LibVLC/3.0.18" }
-            1 -> "Lavf/58.76.100"
-            else -> "VLC/3.0.18 LibVLC/3.0.18"
-        }
-
         val okHttpClient = AppHttpClient.shared.newBuilder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(if (isLive) 6L else 12L, TimeUnit.SECONDS)
+            .readTimeout(if (isLive) 10L else 15L, TimeUnit.SECONDS)
+            .writeTimeout(if (isLive) 8L else 15L, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addNetworkInterceptor { chain ->
                 val original = chain.request()
@@ -178,44 +261,48 @@ object StreamPlayerEngine {
             }
             .build()
 
-        val requestHeaders = linkedMapOf<String, String>()
-        when (retryAttempt) {
-            0 -> {
-                requestHeaders.putAll(parsedHeaders)
-                if (!requestHeaders.containsKey("Accept")) {
-                    requestHeaders["Accept"] = "*/*"
-                }
-            }
-
-            1 -> {
-                parsedHeaders["Referer"]?.let { requestHeaders["Referer"] = it }
-                requestHeaders["Accept"] = "*/*"
-            }
-
-            else -> {
-                requestHeaders["Accept"] = "*/*"
-            }
-        }
-
         val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient).apply {
-            setUserAgent(resolvedUserAgent)
-            if (requestHeaders.isNotEmpty()) {
-                setDefaultRequestProperties(requestHeaders)
+            setUserAgent(requestProfile.userAgent)
+            if (requestProfile.headers.isNotEmpty()) {
+                setDefaultRequestProperties(requestProfile.headers)
             }
         }
 
         // IPTV MPEG-TS & VOD Extractor tuning:
         // - FLAG_ALLOW_NON_IDR_KEYFRAMES prevents infinite buffering spinner on live H.264/HEVC TS streams
-        // - Keep constant-bitrate seeking as fallback ONLY (never override MP4/MKV seek tables)
-        val extractorsFactory = DefaultExtractorsFactory()
+        // - For Live TV, probe TsExtractor FIRST and avoid 2x timestamp scan + CBR seeking overhead
+        //   so extensionless Stalker live URLs (/play/live.php?..., /live/u/p/7470) open immediately.
+        val baseExtractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                     DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
-            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 2)
-            .setConstantBitrateSeekingEnabled(true)
+            .setTsExtractorTimestampSearchBytes(
+                if (isLive) TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES
+                else TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 2
+            )
+            .apply {
+                if (!isLive) {
+                    setConstantBitrateSeekingEnabled(true)
+                }
+            }
 
-        val errorPolicy = createResilientLoadErrorPolicy()
+        val extractorsFactory: ExtractorsFactory = if (isLive) {
+            object : ExtractorsFactory {
+                override fun createExtractors(): Array<Extractor> =
+                    prioritizeTsExtractor(baseExtractorsFactory.createExtractors())
+
+                override fun createExtractors(
+                    uri: Uri,
+                    responseHeaders: Map<String, List<String>>
+                ): Array<Extractor> =
+                    prioritizeTsExtractor(baseExtractorsFactory.createExtractors(uri, responseHeaders))
+            }
+        } else {
+            baseExtractorsFactory
+        }
+
+        val errorPolicy = createResilientLoadErrorPolicy(isLive = isLive)
 
         val defaultMediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(errorPolicy)
@@ -270,7 +357,7 @@ object StreamPlayerEngine {
             .apply {
                 // Use CLOSEST_SYNC for Movies & Series so forward/backward seeks jump directly to the
                 // nearest keyframe instead of forcing the decoder to burn through hundreds of inter-frames
-                if (item.contentType != ContentType.LIVE_TV) {
+                if (!isLive) {
                     setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 }
 
@@ -285,7 +372,7 @@ object StreamPlayerEngine {
                 } else {
                     setMediaItem(mediaItem)
                 }
-                if (item.contentType != ContentType.LIVE_TV && startPositionMs > 1000L) {
+                if (!isLive && startPositionMs > 1000L) {
                     seekTo(startPositionMs)
                 }
                 playWhenReady = true
@@ -294,19 +381,36 @@ object StreamPlayerEngine {
     }
 
     @OptIn(UnstableApi::class)
-    private fun createResilientLoadErrorPolicy(): DefaultLoadErrorHandlingPolicy =
-        object : DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 5) {
+    private fun prioritizeTsExtractor(extractors: Array<Extractor>): Array<Extractor> {
+        val tsIndex = extractors.indexOfFirst { it is TsExtractor }
+        if (tsIndex <= 0) return extractors
+        val reordered = extractors.copyOf()
+        val ts = reordered[tsIndex]
+        System.arraycopy(reordered, 0, reordered, 1, tsIndex)
+        reordered[0] = ts
+        return reordered
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createResilientLoadErrorPolicy(isLive: Boolean): DefaultLoadErrorHandlingPolicy =
+        object : DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ if (isLive) 2 else 5) {
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val exception = loadErrorInfo.exception
                 if (exception is HttpDataSource.InvalidResponseCodeException) {
                     val code = exception.responseCode
-                    // Fail fast on auth/not-found errors so profile switch / Stalker token refresh runs immediately
-                    if (code == 401 || code == 403 || code == 404 || code == 410) {
+                    // Fail fast on auth/not-found/edge-gateway errors so profile switch / Stalker token refresh runs immediately
+                    if (code == 401 || code == 403 || code == 404 || code == 410 ||
+                        (isLive && (code == 502 || code == 503 || code == 504))
+                    ) {
                         return C.TIME_UNSET
                     }
                 }
                 if (exception is IOException) {
-                    return minOf(loadErrorInfo.errorCount * 800L, 3_000L)
+                    return if (isLive) {
+                        minOf(loadErrorInfo.errorCount * 350L, 1_000L)
+                    } else {
+                        minOf(loadErrorInfo.errorCount * 800L, 3_000L)
+                    }
                 }
                 return super.getRetryDelayMsFor(loadErrorInfo)
             }

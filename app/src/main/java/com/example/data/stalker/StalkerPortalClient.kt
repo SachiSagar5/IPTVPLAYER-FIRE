@@ -83,13 +83,26 @@ class StalkerPortalClient {
         .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
+    // Dedicated fast client for interactive handshake & live channel create_link (fails fast instead of hanging 35s)
+    private val fastClient = AppHttpClient.shared.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     private val sessionCache = ConcurrentHashMap<String, StalkerSession>()
+    private val authLocks = ConcurrentHashMap<String, Any>()
     private val adultKeywords = listOf("18+", "adult", "xxx", "nsfw", "erotic", "mature")
 
     companion object {
         const val MAG_USER_AGENT =
             "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+        const val MAG_PLAYER_USER_AGENT = "Lavf/58.76.100"
         const val MAG_X_USER_AGENT = "Model: MAG250; Link: WiFi"
+        const val LIVE_STATIC_LINK_MARKER = "static_live"
+        const val LIVE_TMP_LINK_MARKER = "tmp_live"
+        private const val SESSION_CACHE_TTL_MS = 25 * 60 * 1000L
         private const val STB_VER =
             "ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.1.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566"
 
@@ -233,6 +246,35 @@ class StalkerPortalClient {
             return host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "::1"
         }
 
+        /**
+         * Mirrors IPTVnator's `resolveItvPlaybackInternal` static-link fast path:
+         * When a Stalker Live TV channel already carries a direct, non-localhost remote stream URL
+         * and is NOT marked as requiring a temporary/load-balanced link, we can play it immediately
+         * in 0ms without blocking on `handshake` + `create_link` (and still fall back to `create_link`
+         * automatically if playback fails with `forceRefresh = true`).
+         */
+        fun canUseDirectStaticLiveUrl(item: MediaItemEntity, forceRefresh: Boolean = false): Boolean {
+            if (forceRefresh || item.contentType != ContentType.LIVE_TV) return false
+            if (item.stalkerSeriesParam == LIVE_TMP_LINK_MARKER) return false
+            val candidate = cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
+            if (!candidate.startsWith("http://", ignoreCase = true) &&
+                !candidate.startsWith("https://", ignoreCase = true)
+            ) {
+                return false
+            }
+            if (isLocalhostUrl(candidate)) return false
+            val lower = candidate.lowercase()
+            if (lower.contains("/ch/") ||
+                lower.contains("play/live.php") ||
+                lower.contains("play_token=") ||
+                lower.contains("stream=") ||
+                lower.contains("create_link")
+            ) {
+                return false
+            }
+            return true
+        }
+
         fun rewriteLocalhostToOrigin(url: String, portalOrEndpointUrl: String): String {
             val trimmed = url.trim()
             if (trimmed.isEmpty() || !isLocalhostUrl(trimmed)) return trimmed
@@ -323,7 +365,11 @@ class StalkerPortalClient {
         }
     }
 
-    fun authenticate(creds: StalkerCredentials, forceRefresh: Boolean = false): StalkerSession {
+    fun authenticate(
+        creds: StalkerCredentials,
+        forceRefresh: Boolean = false,
+        includeLocalization: Boolean = false
+    ): StalkerSession {
         val mac = normalizeMac(creds.macAddress)
         require(isValidMac(mac)) {
             "Invalid MAC address format. Expected format: 00:1A:79:XX:XX:XX"
@@ -344,130 +390,142 @@ class StalkerPortalClient {
         val cacheKey = "$cleanPortal|$mac|$sn|$devId1"
         if (!forceRefresh) {
             val cached = sessionCache[cacheKey]
-            if (cached != null && System.currentTimeMillis() - cached.createdAtMs < 4 * 60 * 1000L) {
+            if (cached != null && System.currentTimeMillis() - cached.createdAtMs < SESSION_CACHE_TTL_MS) {
                 return cached
             }
         }
 
-        val candidateEndpoints = buildCandidateEndpoints(cleanPortal, creds.knownEndpoint)
-        var lastError: Throwable? = null
-
-        for (endpoint in candidateEndpoints) {
-            try {
-                val referer = deriveReferer(endpoint)
-                val cookies = linkedMapOf(
-                    "mac" to urlEncode(mac),
-                    "stb_lang" to "en",
-                    "timezone" to urlEncode("Europe/Kiev")
-                )
-
-                // Step 1: Handshake
-                val handshakeUrl = "$endpoint?type=stb&action=handshake&token=&prehash=0&JsHttpRequest=1-xml"
-                val handshakeJson = executeJsonGet(handshakeUrl, cookies, referer, token = null)
-                val jsObj = handshakeJson.optJSONObject("js") ?: continue
-                var token = jsObj.optString("token").trim()
-                val random = jsObj.optString("random").trim()
-                if (token.isBlank()) continue
-
-                // If server requires prehash second-step handshake
-                val prehash = if (random.isNotBlank()) {
-                    hashHex("SHA-1", "$token$random")
-                } else {
-                    ""
+        // Synchronize per-portal handshake so concurrent live zaps never issue duplicate handshakes
+        // (strict Stalker servers invalidate the previous token if two handshakes overlap)
+        val portalLock = authLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(portalLock) {
+            if (!forceRefresh) {
+                val cached = sessionCache[cacheKey]
+                if (cached != null && System.currentTimeMillis() - cached.createdAtMs < SESSION_CACHE_TTL_MS) {
+                    return cached
                 }
+            }
 
-                // Step 2: Full MAG250 get_profile activation (exact iptvnator / STBEmu params)
-                val signature = if (devId1.isNotBlank() && random.isNotBlank()) {
-                    hashHex("SHA-256", "$devId1$sn$mac$random").uppercase()
-                } else {
-                    ""
-                }
-                val hwVersion2 = hashHex("SHA-1", "$mac$sn").take(40)
-                val timestamp = System.currentTimeMillis() / 1000L
+            val candidateEndpoints = buildCandidateEndpoints(cleanPortal, creds.knownEndpoint)
+            var lastError: Throwable? = null
 
-                val metricsJson = JSONObject().apply {
-                    put("mac", mac)
-                    put("sn", sn)
-                    put("model", "MAG250")
-                    put("type", "STB")
-                    put("uid", devId1)
-                    put("random", random)
-                }.toString()
+            for (endpoint in candidateEndpoints) {
+                try {
+                    val referer = deriveReferer(endpoint)
+                    val cookies = linkedMapOf(
+                        "mac" to urlEncode(mac),
+                        "stb_lang" to "en",
+                        "timezone" to urlEncode("Europe/Kiev")
+                    )
 
-                val profileUrl = buildString {
-                    append(endpoint)
-                    append("?type=stb&action=get_profile&hd=1")
-                    append("&ver=").append(urlEncode(STB_VER))
-                    append("&num_banks=2")
-                    append("&sn=").append(urlEncode(sn))
-                    append("&stb_type=MAG250")
-                    append("&image_version=218")
-                    append("&video_out=hdmi")
-                    append("&device_id=").append(urlEncode(devId1))
-                    append("&device_id2=").append(urlEncode(devId2))
-                    append("&signature=").append(urlEncode(signature))
-                    append("&auth_second_step=1")
-                    append("&hw_version=1.7-BD-00")
-                    append("&not_valid_token=0")
-                    append("&client_type=STB")
-                    append("&hw_version_2=").append(urlEncode(hwVersion2))
-                    append("&timestamp=").append(timestamp)
-                    append("&api_signature=263")
-                    append("&metrics=").append(urlEncode(metricsJson))
-                    append("&JsHttpRequest=1-xml")
-                }
+                    // Step 1: Fast Handshake
+                    val handshakeUrl = "$endpoint?type=stb&action=handshake&token=&prehash=0&JsHttpRequest=1-xml"
+                    val handshakeJson = executeJsonGet(handshakeUrl, cookies, referer, token = null, useFastClient = true)
+                    val jsObj = handshakeJson.optJSONObject("js") ?: continue
+                    var token = jsObj.optString("token").trim()
+                    val random = jsObj.optString("random").trim()
+                    if (token.isBlank()) continue
 
-                val profileResponse = runCatching {
-                    executeJsonGet(profileUrl, cookies, referer, token)
-                }.getOrNull()
+                    val prehash = if (random.isNotBlank()) {
+                        hashHex("SHA-1", "$token$random")
+                    } else {
+                        ""
+                    }
 
-                // Some Stalker portals issue a refreshed token when prehash is sent in a 2nd handshake
-                val profileId = profileResponse?.optJSONObject("js")?.optString("id").orEmpty()
-                if (profileId.isBlank() && prehash.isNotBlank()) {
-                    runCatching {
-                        val secondHandshakeUrl =
-                            "$endpoint?type=stb&action=handshake&token=${urlEncode(token)}&prehash=${urlEncode(prehash)}&JsHttpRequest=1-xml"
-                        val secondJson = executeJsonGet(secondHandshakeUrl, cookies, referer, token)
-                        val newToken = secondJson.optJSONObject("js")?.optString("token").orEmpty()
-                        if (newToken.isNotBlank()) {
-                            token = newToken
-                            executeJsonGet(profileUrl, cookies, referer, token)
+                    // Step 2: Full MAG250 get_profile activation (exact iptvnator / STBEmu params)
+                    val signature = if (devId1.isNotBlank() && random.isNotBlank()) {
+                        hashHex("SHA-256", "$devId1$sn$mac$random").uppercase()
+                    } else {
+                        ""
+                    }
+                    val hwVersion2 = hashHex("SHA-1", "$mac$sn").take(40)
+                    val timestamp = System.currentTimeMillis() / 1000L
+
+                    val metricsJson = JSONObject().apply {
+                        put("mac", mac)
+                        put("sn", sn)
+                        put("model", "MAG250")
+                        put("type", "STB")
+                        put("uid", devId1)
+                        put("random", random)
+                    }.toString()
+
+                    val profileUrl = buildString {
+                        append(endpoint)
+                        append("?type=stb&action=get_profile&hd=1")
+                        append("&ver=").append(urlEncode(STB_VER))
+                        append("&num_banks=2")
+                        append("&sn=").append(urlEncode(sn))
+                        append("&stb_type=MAG250")
+                        append("&image_version=218")
+                        append("&video_out=hdmi")
+                        append("&device_id=").append(urlEncode(devId1))
+                        append("&device_id2=").append(urlEncode(devId2))
+                        append("&signature=").append(urlEncode(signature))
+                        append("&auth_second_step=1")
+                        append("&hw_version=1.7-BD-00")
+                        append("&not_valid_token=0")
+                        append("&client_type=STB")
+                        append("&hw_version_2=").append(urlEncode(hwVersion2))
+                        append("&timestamp=").append(timestamp)
+                        append("&api_signature=263")
+                        append("&metrics=").append(urlEncode(metricsJson))
+                        append("&JsHttpRequest=1-xml")
+                    }
+
+                    val profileResponse = runCatching {
+                        executeJsonGet(profileUrl, cookies, referer, token, useFastClient = true)
+                    }.getOrNull()
+
+                    val profileId = profileResponse?.optJSONObject("js")?.optString("id").orEmpty()
+                    if (profileId.isBlank() && prehash.isNotBlank()) {
+                        runCatching {
+                            val secondHandshakeUrl =
+                                "$endpoint?type=stb&action=handshake&token=${urlEncode(token)}&prehash=${urlEncode(prehash)}&JsHttpRequest=1-xml"
+                            val secondJson = executeJsonGet(secondHandshakeUrl, cookies, referer, token, useFastClient = true)
+                            val newToken = secondJson.optJSONObject("js")?.optString("token").orEmpty()
+                            if (newToken.isNotBlank()) {
+                                token = newToken
+                                executeJsonGet(profileUrl, cookies, referer, token, useFastClient = true)
+                            }
                         }
                     }
-                }
 
-                // Also call get_localization (some Ministra builds initialize session language state here)
-                runCatching {
-                    val locUrl = "$endpoint?type=stb&action=get_localization&JsHttpRequest=1-xml"
-                    executeJsonGet(locUrl, cookies, referer, token)
-                }
+                    // Only fetch localization during full catalog sync — never add an extra RTT on live zapping
+                    if (includeLocalization) {
+                        runCatching {
+                            val locUrl = "$endpoint?type=stb&action=get_localization&JsHttpRequest=1-xml"
+                            executeJsonGet(locUrl, cookies, referer, token, useFastClient = true)
+                        }
+                    }
 
-                val cookieString = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-                val session = StalkerSession(
-                    endpointUrl = endpoint,
-                    refererUrl = referer,
-                    macAddress = mac,
-                    serialNumber = sn,
-                    deviceId1 = devId1,
-                    deviceId2 = devId2,
-                    token = token,
-                    random = random,
-                    cookieHeader = cookieString
-                )
-                sessionCache[cacheKey] = session
-                return session
-            } catch (e: Throwable) {
-                lastError = e
+                    val cookieString = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    val session = StalkerSession(
+                        endpointUrl = endpoint,
+                        refererUrl = referer,
+                        macAddress = mac,
+                        serialNumber = sn,
+                        deviceId1 = devId1,
+                        deviceId2 = devId2,
+                        token = token,
+                        random = random,
+                        cookieHeader = cookieString
+                    )
+                    sessionCache[cacheKey] = session
+                    return session
+                } catch (e: Throwable) {
+                    lastError = e
+                }
             }
-        }
 
-        throw IOException(
-            "Unable to authenticate with Stalker Portal (${lastError?.localizedMessage ?: "handshake rejected"}). Verify Portal URL, MAC, Serial Number, and Device IDs."
-        )
+            throw IOException(
+                "Unable to authenticate with Stalker Portal (${lastError?.localizedMessage ?: "handshake rejected"}). Verify Portal URL, MAC, Serial Number, and Device IDs."
+            )
+        }
     }
 
     fun syncCatalog(creds: StalkerCredentials, playlistId: Long): StalkerSyncResult {
-        val session = authenticate(creds, forceRefresh = true)
+        val session = authenticate(creds, forceRefresh = true, includeLocalization = true)
         val baseHost = extractOrigin(session.endpointUrl)
         val allItems = mutableListOf<MediaItemEntity>()
 
@@ -631,9 +689,12 @@ class StalkerPortalClient {
     }
 
     /**
-     * Resolves a fresh playable stream URL via Stalker `create_link` right before playback.
-     * Returns [StalkerResolvedStream] with full portal headers (Cookie, Referer, Authorization, X-User-Agent)
-     * so ExoPlayer does not receive HTTP 403 from header-checked Stalker / Ministra streams.
+     * Resolves a playable stream URL using IPTVnator's fast-path strategy:
+     * 1. Static Live TV URLs (non-localhost, no `use_http_tmp_link`/`use_load_balancing`) start in 0ms
+     *    without blocking on `handshake` + `create_link`.
+     * 2. Dynamic/temporary links reuse the 25-minute warm session so only ONE fast `create_link` call runs.
+     * 3. Uses the real MAG media player UA (`Lavf/58.76.100`) by default while preserving portal headers
+     *    in `headers` so StreamPlayerEngine can try clean player headers first and strict MAG headers on fallback.
      */
     fun resolvePlayableStreamUrl(
         creds: StalkerCredentials,
@@ -641,14 +702,34 @@ class StalkerPortalClient {
         forceRefresh: Boolean = false
     ): StalkerResolvedStream {
         val directFallback = cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
-        var session = authenticate(creds, forceRefresh = forceRefresh)
+
+        // Fast-path: play static remote live channel URLs immediately with 0 network RTT
+        if (canUseDirectStaticLiveUrl(item, forceRefresh = forceRefresh)) {
+            val referer = deriveReferer(creds.knownEndpoint.ifBlank { creds.portalUrl })
+            val headers = linkedMapOf(
+                "Referer" to referer,
+                "X-User-Agent" to MAG_X_USER_AGENT,
+                "Accept" to "*/*"
+            )
+            if (item.extraHeaders.isNotBlank()) {
+                val existing = parseHeaders(item.extraHeaders)
+                existing["Cookie"]?.let { headers["Cookie"] = it }
+            }
+            return StalkerResolvedStream(
+                streamUrl = directFallback,
+                headers = headers,
+                userAgent = MAG_PLAYER_USER_AGENT
+            )
+        }
+
+        var session = authenticate(creds, forceRefresh = forceRefresh, includeLocalization = false)
 
         val resolved = runCatching {
-            resolveWithSession(session, item)
+            resolveWithSession(session, item, useFastClient = true)
         }.getOrElse {
             // Re-authenticate once in case token expired on portal
-            session = authenticate(creds, forceRefresh = true)
-            resolveWithSession(session, item)
+            session = authenticate(creds, forceRefresh = true, includeLocalization = false)
+            resolveWithSession(session, item, useFastClient = true)
         }
 
         val finalUrl = rewriteLocalhostIfNeeded(resolved.ifBlank { directFallback }, session.endpointUrl)
@@ -662,7 +743,7 @@ class StalkerPortalClient {
         return StalkerResolvedStream(
             streamUrl = finalUrl,
             headers = headers,
-            userAgent = MAG_USER_AGENT
+            userAgent = MAG_PLAYER_USER_AGENT
         )
     }
 
@@ -809,7 +890,11 @@ class StalkerPortalClient {
     private fun rewriteLocalhostIfNeeded(url: String, endpointUrl: String): String =
         rewriteLocalhostToOrigin(url, endpointUrl)
 
-    private fun resolveWithSession(session: StalkerSession, item: MediaItemEntity): String {
+    private fun resolveWithSession(
+        session: StalkerSession,
+        item: MediaItemEntity,
+        useFastClient: Boolean = false
+    ): String {
         val targetType = when (item.contentType) {
             ContentType.LIVE_TV -> "itv"
             ContentType.MOVIE -> "vod"
@@ -826,7 +911,7 @@ class StalkerPortalClient {
             runCatching {
                 val fileUrl =
                     "${session.endpointUrl}?type=vod&action=get_ordered_list&movie_id=${urlEncode(item.stalkerMovieId)}&p=1&JsHttpRequest=1-xml"
-                val fileJson = executeAuthedGet(fileUrl, session)
+                val fileJson = executeAuthedGet(fileUrl, session, useFastClient = useFastClient)
                 val firstFile = extractDataArray(fileJson).optJSONObject(0)
                 val fileCmd = firstFile?.optString("cmd")?.trim().orEmpty()
                 if (fileCmd.isNotBlank()) cmdToUse = fileCmd
@@ -846,30 +931,39 @@ class StalkerPortalClient {
             "${session.endpointUrl}?type=$targetType&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
         }
 
-        val json = executeAuthedGet(createLinkUrl, session)
-        val resolvedCmd = json.optJSONObject("js")?.optString("cmd").orEmpty()
+        val json = executeAuthedGet(createLinkUrl, session, useFastClient = useFastClient)
+        val resolvedCmd = extractCreateLinkCmd(json)
         var cleaned = cleanCmdUrl(resolvedCmd)
 
         // Fallback 1: retry ITV with forced_storage=undefined if forced_storage=0 returned blank
         if (cleaned.isBlank() && targetType == "itv") {
             val altItvUrl =
                 "${session.endpointUrl}?type=itv&action=create_link&cmd=$encodedCmd&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
-            val altJson = executeAuthedGet(altItvUrl, session)
-            cleaned = cleanCmdUrl(altJson.optJSONObject("js")?.optString("cmd").orEmpty())
+            val altJson = executeAuthedGet(altItvUrl, session, useFastClient = useFastClient)
+            cleaned = cleanCmdUrl(extractCreateLinkCmd(altJson))
         }
 
         // Fallback 2: if series create_link under type=vod returned empty, try type=series
         if (cleaned.isBlank() && item.contentType == ContentType.SERIES) {
             val altUrl =
                 "${session.endpointUrl}?type=series&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
-            val altJson = executeAuthedGet(altUrl, session)
-            cleaned = cleanCmdUrl(altJson.optJSONObject("js")?.optString("cmd").orEmpty())
+            val altJson = executeAuthedGet(altUrl, session, useFastClient = useFastClient)
+            cleaned = cleanCmdUrl(extractCreateLinkCmd(altJson))
         }
 
         if (cleaned.isBlank()) {
             throw IOException("Portal returned empty playback link.")
         }
         return cleaned
+    }
+
+    private fun extractCreateLinkCmd(json: JSONObject): String {
+        val jsAny = json.opt("js") ?: return ""
+        return when (jsAny) {
+            is JSONObject -> jsAny.optString("cmd").trim()
+            is String -> jsAny.trim()
+            else -> ""
+        }
     }
 
     private fun fetchGenresMap(session: StalkerSession, type: String, action: String): Map<String, String> {
@@ -943,24 +1037,35 @@ class StalkerPortalClient {
             val rawLogo = firstNonBlankField(obj, "logo", "logo_url", "pic", "icon")
             val logo = resolveLogoUrl(rawLogo, baseHost, session.endpointUrl, isChannelLogo = true)
             val chNum = obj.optString("number").toIntOrNull() ?: (out.size + 1)
-            val censored = obj.optInt("censored", 0) == 1 || isAdultTitleOrGroup(title, group)
+            val censored = isTruthyFlag(obj, "censored") || isAdultTitleOrGroup(title, group)
+            val requiresTmpLink = isTruthyFlag(obj, "use_http_tmp_link") || isTruthyFlag(obj, "use_load_balancing")
+            val cleanedLiveUrl = cleanCmdUrl(rawCmd)
+            val linkMarker = if (!requiresTmpLink &&
+                (cleanedLiveUrl.startsWith("http://", true) || cleanedLiveUrl.startsWith("https://", true)) &&
+                !isLocalhostUrl(cleanedLiveUrl)
+            ) {
+                LIVE_STATIC_LINK_MARKER
+            } else {
+                LIVE_TMP_LINK_MARKER
+            }
 
             out.add(
                 MediaItemEntity(
                     playlistId = playlistId,
                     title = title,
-                    streamUrl = cleanCmdUrl(rawCmd),
+                    streamUrl = cleanedLiveUrl,
                     logoUrl = logo,
                     groupTitle = group,
                     tvgId = obj.optString("xmltv_id", obj.optString("id")),
                     channelNumber = chNum,
                     contentType = ContentType.LIVE_TV,
-                    ratingLabel = if (censored) "18+" else if (obj.optInt("hd", 0) == 1) "LIVE HD" else "LIVE",
+                    ratingLabel = if (censored) "18+" else if (isTruthyFlag(obj, "hd")) "LIVE HD" else "LIVE",
                     description = "Live Stalker Portal channel #$chNum in $group.",
                     isAdult = censored,
-                    userAgent = MAG_USER_AGENT,
+                    userAgent = MAG_PLAYER_USER_AGENT,
                     stalkerCmd = rawCmd,
                     stalkerType = "itv",
+                    stalkerSeriesParam = linkMarker,
                     extraHeaders = session.cookieHeader
                 )
             )
@@ -1343,7 +1448,11 @@ class StalkerPortalClient {
         return list.toList()
     }
 
-    private fun executeAuthedGet(url: String, session: StalkerSession): JSONObject {
+    private fun executeAuthedGet(
+        url: String,
+        session: StalkerSession,
+        useFastClient: Boolean = false
+    ): JSONObject {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", MAG_USER_AGENT)
@@ -1354,7 +1463,8 @@ class StalkerPortalClient {
             .header("Accept", "*/*")
             .build()
 
-        client.newCall(request).execute().use { response ->
+        val http = if (useFastClient) fastClient else client
+        http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}")
             }
@@ -1367,7 +1477,8 @@ class StalkerPortalClient {
         url: String,
         cookies: MutableMap<String, String>,
         referer: String,
-        token: String?
+        token: String?,
+        useFastClient: Boolean = false
     ): JSONObject {
         val cookieHeader = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
         val builder = Request.Builder()
@@ -1382,7 +1493,8 @@ class StalkerPortalClient {
             builder.header("Authorization", "Bearer $token")
         }
 
-        client.newCall(builder.build()).execute().use { response ->
+        val http = if (useFastClient) fastClient else client
+        http.newCall(builder.build()).execute().use { response ->
             // Capture any session cookies (e.g., PHPSESSID) returned by the portal
             response.headers("Set-Cookie").forEach { rawCookie ->
                 val pair = rawCookie.substringBefore(';').trim()

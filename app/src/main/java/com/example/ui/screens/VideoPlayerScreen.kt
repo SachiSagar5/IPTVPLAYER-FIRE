@@ -96,7 +96,7 @@ import com.example.ui.components.isConfirmKey
 import com.example.ui.components.netflixTvFocusable
 import com.example.ui.components.selectAudioTrack
 import com.example.ui.components.selectSubtitleTrack
-import com.example.ui.theme.BebasDisplayFamily
+import com.example.ui.theme.OutfitDisplayFamily
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.LivePulseRed
@@ -126,7 +126,7 @@ fun VideoPlayerScreen(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var retryAttempt by remember(item.id, item.streamUrl) { mutableIntStateOf(0) }
+    var retryAttempt by remember(item.id, item.streamUrl, item.extraHeaders) { mutableIntStateOf(0) }
     var hasRefreshedToken by remember(item.id) { mutableStateOf(false) }
     var consecutiveLiveErrorSkips by remember { mutableIntStateOf(0) }
     var showHud by remember { mutableStateOf(true) }
@@ -178,7 +178,7 @@ fun VideoPlayerScreen(
         remoteToastTick++
     }
 
-    val exoPlayer = remember(item.id, item.streamUrl, retryAttempt) {
+    val exoPlayer = remember(item.id, item.streamUrl, item.extraHeaders, retryAttempt) {
         StreamPlayerEngine.buildExoPlayer(
             context = context,
             item = item,
@@ -316,13 +316,27 @@ fun VideoPlayerScreen(
                     if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
                         lastKnownPositionMs = pos
                     }
+                    // Expired temporary link (401/410) -> refresh Stalker token immediately without wasting retries
+                    if ((httpCode == 401 || httpCode == 410) && item.isStalkerDynamicLink && !hasRefreshedToken) {
+                        hasRefreshedToken = true
+                        isBuffering = true
+                        errorMessage = null
+                        retryAttempt = 0
+                        showToast("Refreshing Stalker portal token…")
+                        onRefreshStreamLink(item)
+                        return
+                    }
                     if (retryAttempt < 2) {
                         isBuffering = true
                         errorMessage = null
                         retryAttempt += 1
                         showToast(
-                            if (retryAttempt == 1) "Switching to MAG player profile…"
-                            else "Trying clean stream headers…"
+                            if (retryAttempt == 1) {
+                                if (item.isStalkerDynamicLink) "Trying full MAG portal headers…"
+                                else "Switching to MAG player profile…"
+                            } else {
+                                "Trying clean VLC player profile…"
+                            }
                         )
                         return
                     }
@@ -410,8 +424,12 @@ fun VideoPlayerScreen(
                     retryAttempt < 2 -> {
                         retryAttempt += 1
                         showToast(
-                            if (retryAttempt == 1) "Buffering stalled · Switching to MAG profile…"
-                            else "Buffering stalled · Trying clean VLC headers…"
+                            if (retryAttempt == 1) {
+                                if (item.isStalkerDynamicLink) "Buffering stalled · Trying full MAG portal headers…"
+                                else "Buffering stalled · Switching to MAG profile…"
+                            } else {
+                                "Buffering stalled · Trying clean VLC player profile…"
+                            }
                         )
                         return@LaunchedEffect
                     }
@@ -1003,7 +1021,8 @@ fun VideoPlayerScreen(
                     if (item.channelNumber > 0) {
                         Text(
                             text = "${item.channelNumber}",
-                            fontFamily = BebasDisplayFamily,
+                            fontFamily = OutfitDisplayFamily,
+                            fontWeight = FontWeight.ExtraBold,
                             style = MaterialTheme.typography.displaySmall,
                             color = NetflixCrimson
                         )
@@ -1062,7 +1081,8 @@ fun VideoPlayerScreen(
                     Text(text = "CH", style = MaterialTheme.typography.labelLarge, color = SilverText)
                     Text(
                         text = channelDigitBuffer,
-                        fontFamily = BebasDisplayFamily,
+                        fontFamily = OutfitDisplayFamily,
+                        fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.displayMedium,
                         color = PureWhite
                     )

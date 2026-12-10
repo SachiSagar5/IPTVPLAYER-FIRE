@@ -75,7 +75,7 @@ import com.example.R
 import com.example.data.model.ContentType
 import com.example.data.model.ExternalPlayerInfo
 import com.example.data.model.MediaItemEntity
-import com.example.ui.theme.BebasDisplayFamily
+import com.example.ui.theme.OutfitDisplayFamily
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.HighCardSurface
@@ -130,7 +130,8 @@ fun StreamFlixWordmark(
             ) {
                 Text(
                     text = "S",
-                    fontFamily = BebasDisplayFamily,
+                    fontFamily = OutfitDisplayFamily,
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = badgeFontSize,
                     color = PureWhite
                 )
@@ -139,16 +140,17 @@ fun StreamFlixWordmark(
         if (!compact) {
             Text(
                 text = "STREAMFLIX",
-                fontFamily = BebasDisplayFamily,
+                fontFamily = OutfitDisplayFamily,
+                fontWeight = FontWeight.ExtraBold,
                 fontSize = when {
-                    textOnly -> 24.sp
-                    mini -> 19.sp
-                    else -> 26.sp
+                    textOnly -> 21.sp
+                    mini -> 17.sp
+                    else -> 22.sp
                 },
                 letterSpacing = when {
-                    textOnly -> 2.2.sp
-                    mini -> 1.4.sp
-                    else -> 2.sp
+                    textOnly -> 2.4.sp
+                    mini -> 1.5.sp
+                    else -> 2.0.sp
                 },
                 color = NetflixCrimson
             )
@@ -1021,8 +1023,9 @@ fun MediaPosterCard(
         // Top-left Crimson "S" monogram badge
         Text(
             text = "S",
-            fontFamily = BebasDisplayFamily,
-            fontSize = 16.sp,
+            fontFamily = OutfitDisplayFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 15.sp,
             color = NetflixCrimson,
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1173,8 +1176,9 @@ fun Top10LiveRow(
                     Text(
                         text = "${index + 1}",
                         style = TextStyle(
-                            fontFamily = BebasDisplayFamily,
-                            fontSize = 86.sp,
+                            fontFamily = OutfitDisplayFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 80.sp,
                             color = HighCardSurface,
                             drawStyle = Stroke(width = 6f)
                         )
@@ -1182,8 +1186,9 @@ fun Top10LiveRow(
                     Text(
                         text = "${index + 1}",
                         style = TextStyle(
-                            fontFamily = BebasDisplayFamily,
-                            fontSize = 86.sp,
+                            fontFamily = OutfitDisplayFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 80.sp,
                             color = ObsidianBlack.copy(alpha = 0.85f)
                         )
                     )

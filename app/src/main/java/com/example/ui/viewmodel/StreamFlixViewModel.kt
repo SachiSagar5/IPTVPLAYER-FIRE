@@ -13,14 +13,17 @@ import com.example.data.model.ExternalPlayerInfo
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
+import com.example.data.model.PlaylistSourceType
 import com.example.data.model.SeriesGroup
 import com.example.data.model.UserProfile
 import com.example.data.network.PhoneCredentialSyncServer
 import com.example.data.network.PhoneSyncedMacCredentials
 import com.example.data.network.QrSyncSessionState
 import com.example.data.repository.IptvRepository
+import com.example.data.stalker.StalkerPortalClient
 import com.example.player.ExternalPlayerLauncher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -230,9 +233,24 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         initialValue = StreamFlixUiState()
     )
 
+    private var activePlayResolveJob: Job? = null
+    private val warmedStalkerPlaylistIds = mutableSetOf<Long>()
+
     init {
         viewModelScope.launch {
             repository.ensureStarterPlaylistLoaded()
+        }
+        // Background pre-warm of active Stalker MAC portal sessions so first live channel click is instant
+        viewModelScope.launch {
+            repository.playlists.collect { playlists ->
+                playlists
+                    .filter { it.isActive && it.sourceType == PlaylistSourceType.STALKER_PORTAL }
+                    .forEach { portal ->
+                        if (warmedStalkerPlaylistIds.add(portal.id)) {
+                            launch { repository.warmUpStalkerSession(portal) }
+                        }
+                    }
+            }
         }
     }
 
@@ -547,11 +565,22 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun resolveAndPlayBuiltIn(item: MediaItemEntity, forceRefresh: Boolean = false) {
+        activePlayResolveJob?.cancel()
         if (!item.isStalkerDynamicLink) {
-            localState.update { it.copy(activePlayerItem = item, externalChooserItem = null) }
+            localState.update { it.copy(isResolvingStream = false, activePlayerItem = item, externalChooserItem = null) }
             return
         }
-        viewModelScope.launch {
+        // IPTVnator fast path: static non-localhost live URLs open immediately in 0ms without blocking overlay
+        if (StalkerPortalClient.canUseDirectStaticLiveUrl(item, forceRefresh)) {
+            val directUrl = StalkerPortalClient.cleanCmdUrl(item.streamUrl.ifBlank { item.stalkerCmd })
+            val directItem = item.copy(
+                streamUrl = directUrl,
+                userAgent = StalkerPortalClient.MAG_PLAYER_USER_AGENT
+            )
+            localState.update { it.copy(isResolvingStream = false, activePlayerItem = directItem, externalChooserItem = null) }
+            return
+        }
+        activePlayResolveJob = viewModelScope.launch {
             localState.update { it.copy(isResolvingStream = true, externalChooserItem = null) }
             val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
             val playable = resolved.getOrDefault(item)
@@ -569,7 +598,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     fun refreshActiveStreamForRetry(item: MediaItemEntity) {
         if (!item.isStalkerDynamicLink) return
-        viewModelScope.launch {
+        activePlayResolveJob?.cancel()
+        activePlayResolveJob = viewModelScope.launch {
             val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = true)
             resolved.onSuccess { refreshed ->
                 localState.update { state ->
@@ -680,7 +710,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun closePlayer() {
-        localState.update { it.copy(activePlayerItem = null) }
+        activePlayResolveJob?.cancel()
+        localState.update { it.copy(activePlayerItem = null, isResolvingStream = false) }
     }
 
     private var lastSavedProgressItemId: Long = -1L

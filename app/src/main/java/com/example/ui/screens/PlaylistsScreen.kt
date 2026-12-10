@@ -24,8 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -37,8 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -51,15 +47,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PlaylistSourceType
@@ -67,6 +59,9 @@ import com.example.data.parser.CredentialAutoDetector
 import com.example.data.parser.DetectedCredentials
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.components.StreamFlixIcons
+import com.example.ui.components.TvInputFieldModalRequest
+import com.example.ui.components.TvSelectableInputField
+import com.example.ui.components.TvTextInputModalDialog
 import com.example.ui.components.isConfirmKey
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
@@ -108,8 +103,10 @@ fun PlaylistsScreen(
     onConsumeSyncedPhoneDraft: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+
+    // Only opens an input modal when the user explicitly presses OK (or taps) on a focused input field.
+    var activeInputModal by remember { mutableStateOf<TvInputFieldModalRequest?>(null) }
 
     // All input sections are collapsed by default so TV remote D-pad can scroll effortlessly
     // straight down to Saved IPTV Sources without getting stuck inside form inputs.
@@ -437,22 +434,23 @@ fun PlaylistsScreen(
 
             item(key = "auto_detect_paste_field") {
                 SectionRowCard {
-                    OutlinedTextField(
+                    TvSelectableInputField(
+                        label = "Paste Credentials (M3U, Xtream, or Stalker MAC)",
                         value = autoDetectInput,
-                        onValueChange = { autoDetectInput = it },
-                        label = { Text("Paste Credentials (M3U, Xtream, or Stalker MAC)") },
-                        placeholder = {
-                            Text(
-                                "e.g.\nPortal: http://tv.example.com:8080/c/\nMAC: 00:1A:79:12:34:56\n— or paste any M3U / Xtream link",
-                                color = MutedText
+                        placeholder = "Portal: http://tv.example.com:8080/c/ · MAC: 00:1A:79:12:34:56 — or any M3U / Xtream link",
+                        singleLine = false,
+                        testTagName = "auto_detect_credentials_input",
+                        onOpenModal = {
+                            activeInputModal = TvInputFieldModalRequest(
+                                label = "Paste Credentials (Auto-Detect)",
+                                placeholder = "e.g.\nPortal: http://tv.example.com:8080/c/\nMAC: 00:1A:79:12:34:56\n— or paste any M3U / Xtream link",
+                                initialValue = autoDetectInput,
+                                singleLine = false,
+                                helperText = "Paste M3U link, Xtream login, or Stalker MAC text (including SN & Device IDs).",
+                                onConfirm = { autoDetectInput = it }
                             )
                         },
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = fieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auto_detect_credentials_input")
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -558,21 +556,22 @@ fun PlaylistsScreen(
 
             item(key = "m3u_name_field") {
                 SectionRowCard {
-                    OutlinedTextField(
+                    TvSelectableInputField(
+                        label = "Playlist Name (Optional)",
                         value = m3uPlaylistName,
-                        onValueChange = { m3uPlaylistName = it },
-                        label = { Text("Playlist Name (Optional)") },
-                        placeholder = { Text("e.g., Living Room IPTV, Sports 4K", color = MutedText) },
+                        placeholder = "e.g., Living Room IPTV, Sports 4K",
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
-                        colors = fieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvFieldDpadNavigation(focusManager)
-                            .testTag("m3u_name_input")
+                        testTagName = "m3u_name_input",
+                        onOpenModal = {
+                            activeInputModal = TvInputFieldModalRequest(
+                                label = "Playlist Name (Optional)",
+                                placeholder = "e.g., Living Room IPTV, Sports 4K",
+                                initialValue = m3uPlaylistName,
+                                singleLine = true,
+                                onConfirm = { m3uPlaylistName = it }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -580,21 +579,22 @@ fun PlaylistsScreen(
             if (m3uInputMode == M3uInputMode.M3U_URL) {
                 item(key = "m3u_url_field") {
                     SectionRowCard {
-                        OutlinedTextField(
+                        TvSelectableInputField(
+                            label = "M3U / M3U8 URL",
                             value = m3uUrl,
-                            onValueChange = { m3uUrl = it },
-                            label = { Text("M3U / M3U8 URL") },
-                            placeholder = { Text("https://provider.example.com/playlist.m3u8", color = MutedText) },
+                            placeholder = "https://provider.example.com/playlist.m3u8",
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(
-                                onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tvFieldDpadNavigation(focusManager)
-                                .testTag("m3u_url_input")
+                            testTagName = "m3u_url_input",
+                            onOpenModal = {
+                                activeInputModal = TvInputFieldModalRequest(
+                                    label = "M3U / M3U8 URL",
+                                    placeholder = "https://provider.example.com/playlist.m3u8",
+                                    initialValue = m3uUrl,
+                                    singleLine = true,
+                                    onConfirm = { m3uUrl = it }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -633,17 +633,22 @@ fun PlaylistsScreen(
             } else {
                 item(key = "m3u_raw_field") {
                     SectionRowCard {
-                        OutlinedTextField(
+                        TvSelectableInputField(
+                            label = "Raw #EXTM3U Text",
                             value = rawM3uText,
-                            onValueChange = { rawM3uText = it },
-                            label = { Text("Raw #EXTM3U Text") },
-                            placeholder = { Text("#EXTM3U\n#EXTINF:-1 group-title=\"Movies\",Title\nhttps://...", color = MutedText) },
-                            minLines = 3,
-                            maxLines = 6,
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("m3u_raw_input")
+                            placeholder = "#EXTM3U · #EXTINF:-1 group-title=\"Movies\",Title · https://...",
+                            singleLine = false,
+                            testTagName = "m3u_raw_input",
+                            onOpenModal = {
+                                activeInputModal = TvInputFieldModalRequest(
+                                    label = "Raw #EXTM3U Text",
+                                    placeholder = "#EXTM3U\n#EXTINF:-1 group-title=\"Movies\",Title\nhttps://...",
+                                    initialValue = rawM3uText,
+                                    singleLine = false,
+                                    onConfirm = { rawM3uText = it }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -743,42 +748,44 @@ fun PlaylistsScreen(
 
             item(key = "stalker_name_field") {
                 SectionRowCard {
-                    OutlinedTextField(
+                    TvSelectableInputField(
+                        label = "Portal Name (Optional)",
                         value = stalkerPortalName,
-                        onValueChange = { stalkerPortalName = it },
-                        label = { Text("Portal Name (Optional)") },
-                        placeholder = { Text("e.g., My Stalker TV", color = MutedText) },
+                        placeholder = "e.g., My Stalker TV",
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
-                        colors = fieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvFieldDpadNavigation(focusManager)
-                            .testTag("stalker_name_input")
+                        testTagName = "stalker_name_input",
+                        onOpenModal = {
+                            activeInputModal = TvInputFieldModalRequest(
+                                label = "Portal Name (Optional)",
+                                placeholder = "e.g., My Stalker TV",
+                                initialValue = stalkerPortalName,
+                                singleLine = true,
+                                onConfirm = { stalkerPortalName = it }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
             item(key = "stalker_url_field") {
                 SectionRowCard {
-                    OutlinedTextField(
+                    TvSelectableInputField(
+                        label = "Stalker Portal URL",
                         value = stalkerPortalUrl,
-                        onValueChange = { stalkerPortalUrl = it },
-                        label = { Text("Stalker Portal URL") },
-                        placeholder = { Text("http://portal.example.com/stalker_portal/server/load.php", color = MutedText) },
+                        placeholder = "http://portal.example.com/stalker_portal/server/load.php",
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
-                        colors = fieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvFieldDpadNavigation(focusManager)
-                            .testTag("stalker_url_input")
+                        testTagName = "stalker_url_input",
+                        onOpenModal = {
+                            activeInputModal = TvInputFieldModalRequest(
+                                label = "Stalker Portal URL",
+                                placeholder = "http://portal.example.com/stalker_portal/server/load.php",
+                                initialValue = stalkerPortalUrl,
+                                singleLine = true,
+                                onConfirm = { stalkerPortalUrl = it }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -790,21 +797,23 @@ fun PlaylistsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
+                        TvSelectableInputField(
+                            label = "MAG MAC Address",
                             value = stalkerMacAddress,
-                            onValueChange = { stalkerMacAddress = it.uppercase() },
-                            label = { Text("MAG MAC Address") },
-                            placeholder = { Text("00:1A:79:XX:XX:XX", color = MutedText) },
+                            placeholder = "00:1A:79:XX:XX:XX",
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(
-                                onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .tvFieldDpadNavigation(focusManager)
-                                .testTag("stalker_mac_input")
+                            testTagName = "stalker_mac_input",
+                            onOpenModal = {
+                                activeInputModal = TvInputFieldModalRequest(
+                                    label = "MAG MAC Address",
+                                    placeholder = "00:1A:79:XX:XX:XX",
+                                    initialValue = stalkerMacAddress,
+                                    singleLine = true,
+                                    uppercase = true,
+                                    onConfirm = { stalkerMacAddress = it }
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
                         )
 
                         OutlinedButton(
@@ -812,7 +821,7 @@ fun PlaylistsScreen(
                             border = BorderStroke(1.dp, SubtleBorder),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
-                                .height(54.dp)
+                                .height(58.dp)
                                 .testTag("stalker_random_mac_button")
                         ) {
                             Icon(
@@ -884,42 +893,47 @@ fun PlaylistsScreen(
             if (stalkerAdvancedExpanded) {
                 item(key = "stalker_serial_field") {
                     SectionRowCard {
-                        OutlinedTextField(
+                        TvSelectableInputField(
+                            label = "Serial Number / SN (Optional)",
                             value = stalkerSerialNumber,
-                            onValueChange = { stalkerSerialNumber = it.uppercase() },
-                            label = { Text("Serial Number / SN (Optional)") },
-                            placeholder = { Text("e.g., 3CD783AD56872 (auto-derived if empty)", color = MutedText) },
+                            placeholder = "e.g., 3CD783AD56872 (auto-derived if empty)",
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tvFieldDpadNavigation(focusManager)
-                                .testTag("stalker_serial_input")
+                            testTagName = "stalker_serial_input",
+                            onOpenModal = {
+                                activeInputModal = TvInputFieldModalRequest(
+                                    label = "Serial Number / SN (Optional)",
+                                    placeholder = "e.g., 3CD783AD56872",
+                                    initialValue = stalkerSerialNumber,
+                                    singleLine = true,
+                                    uppercase = true,
+                                    helperText = "Leave blank to auto-derive from your MAC address.",
+                                    onConfirm = { stalkerSerialNumber = it }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
                 item(key = "stalker_dev1_field") {
                     SectionRowCard {
-                        OutlinedTextField(
+                        TvSelectableInputField(
+                            label = "Device ID 1 (Optional)",
                             value = stalkerDeviceId1,
-                            onValueChange = { stalkerDeviceId1 = it.uppercase() },
-                            label = { Text("Device ID 1 (Optional)") },
-                            placeholder = { Text("64-char hex Device ID 1", color = MutedText) },
+                            placeholder = "64-char hex Device ID 1",
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tvFieldDpadNavigation(focusManager)
-                                .testTag("stalker_device_id1_input")
+                            testTagName = "stalker_device_id1_input",
+                            onOpenModal = {
+                                activeInputModal = TvInputFieldModalRequest(
+                                    label = "Device ID 1 (Optional)",
+                                    placeholder = "64-char hex Device ID 1",
+                                    initialValue = stalkerDeviceId1,
+                                    singleLine = true,
+                                    uppercase = true,
+                                    onConfirm = { stalkerDeviceId1 = it }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -931,21 +945,24 @@ fun PlaylistsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
+                            TvSelectableInputField(
+                                label = "Device ID 2 (Optional — defaults to ID 1)",
                                 value = stalkerDeviceId2,
-                                onValueChange = { stalkerDeviceId2 = it.uppercase() },
-                                label = { Text("Device ID 2 (Optional — defaults to ID 1)") },
-                                placeholder = { Text("64-char hex Device ID 2", color = MutedText) },
+                                placeholder = "64-char hex Device ID 2",
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(
-                                    onDone = { focusManager.moveFocus(FocusDirection.Down) }
-                                ),
-                                colors = fieldColors(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .tvFieldDpadNavigation(focusManager)
-                                    .testTag("stalker_device_id2_input")
+                                testTagName = "stalker_device_id2_input",
+                                onOpenModal = {
+                                    activeInputModal = TvInputFieldModalRequest(
+                                        label = "Device ID 2 (Optional)",
+                                        placeholder = "64-char hex Device ID 2",
+                                        initialValue = stalkerDeviceId2,
+                                        singleLine = true,
+                                        uppercase = true,
+                                        helperText = "Defaults to Device ID 1 when left empty.",
+                                        onConfirm = { stalkerDeviceId2 = it }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
                             )
 
                             if (stalkerDeviceId1.isNotBlank() && stalkerDeviceId2 != stalkerDeviceId1) {
@@ -953,7 +970,7 @@ fun PlaylistsScreen(
                                     onClick = { stalkerDeviceId2 = stalkerDeviceId1 },
                                     border = BorderStroke(1.dp, SubtleBorder),
                                     shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.height(54.dp)
+                                    modifier = Modifier.height(58.dp)
                                 ) {
                                     Icon(
                                         imageVector = StreamFlixIcons.ContentCopy,
@@ -1154,6 +1171,14 @@ fun PlaylistsScreen(
             }
         }
     }
+
+    // Modal opens ONLY after user moves onto an input and explicitly presses OK (or taps)
+    activeInputModal?.let { modalRequest ->
+        TvTextInputModalDialog(
+            request = modalRequest,
+            onDismiss = { activeInputModal = null }
+        )
+    }
 }
 
 @Composable
@@ -1265,27 +1290,6 @@ private fun SectionRowCard(content: @Composable () -> Unit) {
         }
     }
 }
-
-private fun Modifier.tvFieldDpadNavigation(focusManager: FocusManager): Modifier =
-    onPreviewKeyEvent { keyEvent ->
-        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-            when (keyEvent.nativeKeyEvent.keyCode) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    focusManager.moveFocus(FocusDirection.Down)
-                    true
-                }
-
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    focusManager.moveFocus(FocusDirection.Up)
-                    true
-                }
-
-                else -> false
-            }
-        } else {
-            false
-        }
-    }
 
 @Composable
 private fun AutoDetectPreviewContent(
@@ -1534,16 +1538,3 @@ private fun DetectedFieldLine(label: String, value: String) {
         )
     }
 }
-
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = ObsidianBlack,
-    unfocusedContainerColor = ObsidianBlack,
-    focusedBorderColor = PureWhite,
-    unfocusedBorderColor = SubtleBorder,
-    focusedTextColor = PureWhite,
-    unfocusedTextColor = PureWhite,
-    focusedLabelColor = SilverText,
-    unfocusedLabelColor = MutedText,
-    cursorColor = NetflixCrimson
-)

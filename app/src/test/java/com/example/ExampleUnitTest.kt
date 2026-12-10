@@ -337,10 +337,12 @@ class ExampleUnitTest {
         val movieCfg = StreamPlayerEngine.bufferConfigFor(ContentType.MOVIE)
         val seriesCfg = StreamPlayerEngine.bufferConfigFor(ContentType.SERIES)
 
-        // Responsive, lag-free buffers: VOD avoids oversized GC allocations while maintaining fast post-seek resume & back-buffer
-        assertTrue(liveCfg.minBufferMs >= 20_000)
-        assertTrue(liveCfg.maxBufferMs >= 45_000)
-        assertTrue(liveCfg.targetBufferBytes >= 32 * 1024 * 1024)
+        // Fast-zap Live TV buffer (500ms first-frame + 15-35s jitter cushion) and bounded VOD seek buffer
+        assertTrue(liveCfg.minBufferMs >= 15_000)
+        assertTrue(liveCfg.maxBufferMs >= 35_000)
+        assertTrue(liveCfg.bufferForPlaybackMs <= 600)
+        assertTrue(liveCfg.targetBufferBytes >= 16 * 1024 * 1024)
+        assertTrue(liveCfg.stallWatchdogTimeoutMs <= 10_000L)
         assertTrue(movieCfg.minBufferMs >= 20_000)
         assertTrue(movieCfg.maxBufferMs >= 45_000)
         assertTrue(movieCfg.bufferForPlaybackAfterRebufferMs <= 2_000)
@@ -358,8 +360,10 @@ class ExampleUnitTest {
         // Accurate MIME inference for HLS, query-param IPTV HLS, DASH, and extensionless/TS streams
         assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("https://cdn.example.com/live/ch1.m3u8?token=abc"))
         assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("http://iptv.example.com/get.php?stream=101&output=m3u8"))
+        assertEquals(MimeTypes.APPLICATION_M3U8, StreamPlayerEngine.inferMimeType("http://iptv.example.com/play/live.php?stream=101&extension=m3u8"))
         assertEquals(MimeTypes.APPLICATION_MPD, StreamPlayerEngine.inferMimeType("https://cdn.example.com/movie/manifest.mpd"))
         assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470.ts"))
+        assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com/play/live.php?stream=101&extension=ts"))
         assertEquals(null, StreamPlayerEngine.inferMimeType("http://iptv.example.com:8080/live/user/pass/7470"))
     }
 
@@ -665,6 +669,77 @@ class ExampleUnitTest {
         }
         assertEquals(durationMs - 1_500L, dpad.pendingTargetMs)
         assertEquals(25, dpad.pendingVersion)
+    }
+
+    @Test
+    fun iptvnatorFastLivePath_detectsStaticLiveUrlsAndSelectsLavfProfileFirst() {
+        val staticLive = MediaItemEntity(
+            playlistId = 1L,
+            title = "Udaya TV HD",
+            streamUrl = "http://cdn.example.com:8080/live/user/pass/7470.ts",
+            stalkerCmd = "ffrt http://cdn.example.com:8080/live/user/pass/7470.ts",
+            stalkerType = "itv",
+            stalkerSeriesParam = StalkerPortalClient.LIVE_STATIC_LINK_MARKER,
+            contentType = ContentType.LIVE_TV,
+            extraHeaders = StalkerPortalClient.serializeHeaders(
+                linkedMapOf(
+                    "Cookie" to "mac=00%3A1A%3A79%3A12%3A34%3A56; PHPSESSID=abc",
+                    "Referer" to "http://portal.example.com/stalker_portal/c/",
+                    "Authorization" to "Bearer secret_token"
+                )
+            )
+        )
+        assertTrue(StalkerPortalClient.canUseDirectStaticLiveUrl(staticLive, forceRefresh = false))
+        assertFalse(StalkerPortalClient.canUseDirectStaticLiveUrl(staticLive, forceRefresh = true))
+
+        val localhostLive = staticLive.copy(
+            streamUrl = "http://localhost/ch/7470",
+            stalkerCmd = "ffrt http://localhost/ch/7470"
+        )
+        assertFalse(StalkerPortalClient.canUseDirectStaticLiveUrl(localhostLive))
+
+        val tmpLinkLive = staticLive.copy(stalkerSeriesParam = StalkerPortalClient.LIVE_TMP_LINK_MARKER)
+        assertFalse(StalkerPortalClient.canUseDirectStaticLiveUrl(tmpLinkLive))
+
+        val playPhpLive = staticLive.copy(
+            streamUrl = "http://portal.example.com/play/live.php?mac=00:1A:79:12:34:56&stream=7470&extension=ts"
+        )
+        assertFalse(StalkerPortalClient.canUseDirectStaticLiveUrl(playPhpLive))
+
+        val vodMovie = staticLive.copy(contentType = ContentType.MOVIE)
+        assertFalse(StalkerPortalClient.canUseDirectStaticLiveUrl(vodMovie))
+
+        // Stalker Profile 0 (IPTVnator / native MAG ffmpeg): Lavf UA + Referer ONLY (no portal Cookie/Authorization leaked to CDN)
+        val p0 = StreamPlayerEngine.resolveRequestProfile(staticLive, retryAttempt = 0)
+        assertEquals(StalkerPortalClient.MAG_PLAYER_USER_AGENT, p0.userAgent)
+        assertEquals("http://portal.example.com/stalker_portal/c/", p0.headers["Referer"])
+        assertEquals(null, p0.headers["Cookie"])
+        assertEquals(null, p0.headers["Authorization"])
+
+        // Stalker Profile 1 fallback: Full MAG QtEmbedded UA + Cookie & Authorization
+        val p1 = StreamPlayerEngine.resolveRequestProfile(staticLive, retryAttempt = 1)
+        assertEquals(StalkerPortalClient.MAG_USER_AGENT, p1.userAgent)
+        assertEquals("Bearer secret_token", p1.headers["Authorization"])
+        assertTrue(p1.headers["Cookie"].orEmpty().contains("PHPSESSID=abc"))
+
+        // Stalker Profile 2 fallback: Clean VLC UA without custom portal headers
+        val p2 = StreamPlayerEngine.resolveRequestProfile(staticLive, retryAttempt = 2)
+        assertTrue(p2.userAgent.startsWith("VLC/"))
+        assertEquals(null, p2.headers["Referer"])
+        assertEquals(null, p2.headers["Authorization"])
+
+        // Non-Stalker M3U stream preserves its declared User-Agent and headers on Profile 0
+        val m3uItem = MediaItemEntity(
+            playlistId = 2L,
+            title = "Open News",
+            streamUrl = "https://cdn.example.org/news.m3u8",
+            contentType = ContentType.LIVE_TV,
+            userAgent = "CustomM3uAgent/2.0",
+            extraHeaders = "Referer: https://cdn.example.org/"
+        )
+        val m3uP0 = StreamPlayerEngine.resolveRequestProfile(m3uItem, retryAttempt = 0)
+        assertEquals("CustomM3uAgent/2.0", m3uP0.userAgent)
+        assertEquals("https://cdn.example.org/", m3uP0.headers["Referer"])
     }
 }
 
