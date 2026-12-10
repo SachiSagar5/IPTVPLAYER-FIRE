@@ -102,6 +102,9 @@ data class MediaItemEntity(
     val isStalkerDynamicLink: Boolean
         get() = stalkerType.isNotBlank() && (stalkerCmd.isNotBlank() || stalkerMovieId.isNotBlank())
 
+    /** Stable cross-refresh key for favorite Live TV channels so favorites persist across portal syncs. */
+    fun favoriteChannelKey(): String = "${playlistId}:${title.trim().lowercase()}"
+
     fun formattedResumeTime(): String = formatTimeCompact(lastPositionMs)
 
     fun formattedRemainingTime(): String {
@@ -191,7 +194,12 @@ data class AppSettings(
     val preferredExternalPackage: String = "",
     val profileName: String = "Main Profile",
     val activeProfileId: String = "main",
-    val profiles: List<UserProfile> = defaultUserProfiles()
+    val profiles: List<UserProfile> = defaultUserProfiles(),
+    val favoriteChannelKeys: Set<String> = emptySet(),
+    val hiddenCategories: Set<String> = emptySet(),
+    val pinnedCategories: List<String> = emptyList(),
+    val autoPlayNextEpisode: Boolean = true,
+    val autoRefreshIntervalHours: Int = 24
 ) {
     val hasPinConfigured: Boolean get() = parentalPinHash.isNotEmpty()
     val activeProfile: UserProfile
@@ -264,8 +272,25 @@ object CatalogPriority {
         else -> 2
     }
 
-    fun sortItemsKannadaFirst(items: List<MediaItemEntity>): List<MediaItemEntity> =
-        items.sortedBy { itemPriorityRank(it) }
+    fun sortItemsKannadaFirst(items: List<MediaItemEntity>): List<MediaItemEntity> {
+        if (items.size <= 1) return items
+        val groupCache = HashMap<String, Boolean>(64)
+        val ranks = IntArray(items.size)
+        for (i in items.indices) {
+            val item = items[i]
+            val groupMatch = groupCache.getOrPut(item.groupTitle) { isKannadaGroup(item.groupTitle) }
+            ranks[i] = when {
+                groupMatch -> 0
+                isKannadaText(item.title) || isKannadaText(item.seriesName) || isKannadaText(item.tvgId) -> 1
+                else -> 2
+            }
+        }
+        val order = Array(items.size) { it }
+        order.sortWith(compareBy { ranks[it] })
+        return ArrayList<MediaItemEntity>(items.size).apply {
+            for (idx in order) add(items[idx])
+        }
+    }
 
     fun sortCategoriesKannadaFirst(categories: List<String>): List<String> =
         categories.sortedWith(
@@ -273,14 +298,54 @@ object CatalogPriority {
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it }
         )
 
-    fun sortSeriesKannadaFirst(seriesList: List<SeriesGroup>): List<SeriesGroup> =
-        seriesList.sortedWith(
-            compareBy<SeriesGroup> {
-                when {
-                    isKannadaGroup(it.groupTitle) -> 0
-                    isKannadaSeries(it) -> 1
-                    else -> 2
-                }
-            }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.seriesName }
+    /**
+     * Orders categories with user-pinned categories first (preserving exact user order),
+     * followed by Kannada groups, then alphabetical.
+     */
+    fun sortCategoriesWithPins(
+        categories: List<String>,
+        pinnedCategories: List<String>
+    ): List<String> {
+        if (pinnedCategories.isEmpty()) return sortCategoriesKannadaFirst(categories)
+        val pinIndexMap = pinnedCategories.withIndex().associate { (idx, name) -> name to idx }
+        return categories.sortedWith(
+            compareBy<String> { pinIndexMap[it] ?: Int.MAX_VALUE }
+                .thenBy { if (isKannadaGroup(it)) 0 else 1 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it }
         )
+    }
+
+    /**
+     * Filters out user-hidden categories and applies pinned + Kannada-first ordering.
+     */
+    fun sortAndFilterCategories(
+        categories: List<String>,
+        hiddenCategories: Set<String>,
+        pinnedCategories: List<String>
+    ): List<String> {
+        val visible = if (hiddenCategories.isEmpty()) {
+            categories
+        } else {
+            categories.filterNot { it in hiddenCategories }
+        }
+        return sortCategoriesWithPins(visible, pinnedCategories)
+    }
+
+    fun sortSeriesKannadaFirst(seriesList: List<SeriesGroup>): List<SeriesGroup> {
+        if (seriesList.size <= 1) return seriesList
+        val groupCache = HashMap<String, Boolean>(64)
+        val ranks = HashMap<String, Int>(seriesList.size)
+        for (series in seriesList) {
+            val groupMatch = groupCache.getOrPut(series.groupTitle) { isKannadaGroup(series.groupTitle) }
+            ranks[series.seriesName] = when {
+                groupMatch -> 0
+                isKannadaText(series.seriesName) || series.episodes.any { isKannadaText(it.title) } -> 1
+                else -> 2
+            }
+        }
+        return seriesList.sortedWith(
+            compareBy<SeriesGroup> { ranks[it.seriesName] ?: 2 }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.seriesName }
+        )
+    }
 }

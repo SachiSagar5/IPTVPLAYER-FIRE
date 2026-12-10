@@ -463,7 +463,7 @@ class PhoneCredentialSyncServer {
         errorBanner: String? = null,
         name: String = "",
         portalUrl: String = "",
-        macAddress: String = "00:1A:79:",
+        macAddress: String = "",
         serialNumber: String = "",
         deviceId1: String = "",
         deviceId2: String = "",

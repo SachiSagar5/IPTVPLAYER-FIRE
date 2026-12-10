@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,7 +69,9 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.StreamFlixUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MyListScreen(
@@ -217,7 +220,11 @@ fun MyListScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(distinctWatchlist, key = { "mylist_${it.id}" }) { item ->
+                items(
+                    items = distinctWatchlist,
+                    key = { "mylist_${it.id}" },
+                    contentType = { "watchlist_card" }
+                ) { item ->
                     val cardKey = "mylist_${item.id}"
                     val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                     Box {
@@ -292,21 +299,41 @@ fun SearchScreen(
         wasOverlayActive = isOverlayActive
     }
 
-    val results = remember(uiState.allItems, uiState.searchQuery, uiState.searchTypeFilter) {
-        val q = uiState.searchQuery.trim().lowercase()
-        uiState.allItems
-            .filter { item ->
-                val matchesType = uiState.searchTypeFilter == null || item.contentType == uiState.searchTypeFilter
-                val matchesQuery = q.isEmpty() ||
-                    item.title.lowercase().contains(q) ||
-                    item.seriesName.lowercase().contains(q) ||
-                    item.groupTitle.lowercase().contains(q)
-                matchesType && matchesQuery
+    val results by produceState<List<MediaItemEntity>>(
+        initialValue = emptyList(),
+        uiState.allItems,
+        uiState.searchQuery,
+        uiState.searchTypeFilter
+    ) {
+        val rawQuery = uiState.searchQuery.trim()
+        if (rawQuery.isNotEmpty()) {
+            delay(110L)
+        }
+        val itemsSnapshot = uiState.allItems
+        val typeFilter = uiState.searchTypeFilter
+        value = withContext(Dispatchers.Default) {
+            val out = ArrayList<MediaItemEntity>(60)
+            val seenKeys = HashSet<String>(96)
+            for (item in itemsSnapshot) {
+                if (typeFilter != null && item.contentType != typeFilter) continue
+                if (rawQuery.isNotEmpty()) {
+                    val matched = item.title.contains(rawQuery, ignoreCase = true) ||
+                        item.seriesName.contains(rawQuery, ignoreCase = true) ||
+                        item.groupTitle.contains(rawQuery, ignoreCase = true)
+                    if (!matched) continue
+                }
+                val dedupKey = if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+                    "s_${item.seriesName}"
+                } else {
+                    "i_${item.id}"
+                }
+                if (seenKeys.add(dedupKey)) {
+                    out.add(item)
+                    if (out.size >= 60) break
+                }
             }
-            .distinctBy {
-                if (it.contentType == ContentType.SERIES && it.seriesName.isNotBlank()) "s_${it.seriesName}" else "i_${it.id}"
-            }
-            .take(60)
+            out
+        }
     }
 
     Column(
@@ -400,7 +427,11 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(results, key = { "search_${it.id}" }) { item ->
+            items(
+                items = results,
+                key = { "search_${it.id}" },
+                contentType = { "search_result" }
+            ) { item ->
                 val rowKey = "search_${item.id}"
                 val rowRequester = rememberRegisteredFocusRequester(rowKey, rowFocusRegistry)
                 var rowFocused by remember { mutableStateOf(false) }
@@ -444,6 +475,8 @@ fun SearchScreen(
                                 fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
                                 contentDescription = displayTitle,
                                 contentScale = ContentScale.Crop,
+                                maxDecodeWidthPx = 240,
+                                maxDecodeHeightPx = 140,
                                 modifier = Modifier.fillMaxSize()
                             )
                             if (item.contentType == ContentType.LIVE_TV) {

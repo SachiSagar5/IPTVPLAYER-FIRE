@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,6 +73,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.model.ContentType
 import com.example.data.model.ExternalPlayerInfo
@@ -165,7 +168,9 @@ fun ArtworkImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    isChannelLogoStyle: Boolean = false
+    isChannelLogoStyle: Boolean = false,
+    maxDecodeWidthPx: Int = 480,
+    maxDecodeHeightPx: Int = 360
 ) {
     val context = LocalContext.current
     val fallbackPainter = painterResource(id = fallbackRes)
@@ -177,10 +182,13 @@ fun ArtworkImage(
             modifier = modifier
         )
     } else if (isChannelLogoStyle) {
-        val imageRequest = remember(url) {
+        val imageRequest = remember(url, maxDecodeWidthPx, maxDecodeHeightPx) {
             ImageRequest.Builder(context)
                 .data(url)
-                .crossfade(140)
+                .size(maxDecodeWidthPx, maxDecodeHeightPx)
+                .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(120)
                 .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
                 .build()
         }
@@ -207,10 +215,13 @@ fun ArtworkImage(
             )
         }
     } else {
-        val imageRequest = remember(url) {
+        val imageRequest = remember(url, maxDecodeWidthPx, maxDecodeHeightPx) {
             ImageRequest.Builder(context)
                 .data(url)
-                .crossfade(140)
+                .size(maxDecodeWidthPx, maxDecodeHeightPx)
+                .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(120)
                 .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
                 .build()
         }
@@ -310,7 +321,9 @@ fun NetflixHeroBillboard(
                         },
                         contentDescription = targetTitle,
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
+                        maxDecodeWidthPx = 1280,
+                        maxDecodeHeightPx = 720
                     )
 
                     // Top subtle scrim for floating navigation legibility
@@ -894,6 +907,8 @@ private fun HeroPreviewThumbCard(
                 fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                maxDecodeWidthPx = 240,
+                maxDecodeHeightPx = 140,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -972,6 +987,8 @@ fun MediaPosterCard(
     titleOverride: String? = null,
     subtitleOverride: String? = null,
     showProgress: Boolean = false,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
     cardWidth: Dp = if (isWidescreen) 216.dp else 136.dp
 ) {
     val aspect = if (isWidescreen) 16f / 9f else 2f / 3f
@@ -1001,7 +1018,9 @@ fun MediaPosterCard(
             contentDescription = displayTitle,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
-            isChannelLogoStyle = item.contentType == ContentType.LIVE_TV
+            isChannelLogoStyle = item.contentType == ContentType.LIVE_TV,
+            maxDecodeWidthPx = if (isWidescreen) 420 else 300,
+            maxDecodeHeightPx = if (isWidescreen) 240 else 450
         )
 
         // Deep cinematic bottom vignette so movie/series/channel name is ALWAYS clearly legible on every card
@@ -1065,6 +1084,35 @@ fun MediaPosterCard(
                     }
                 }
             } else if (item.contentType == ContentType.LIVE_TV) {
+                if (onToggleFavorite != null || isFavorite) {
+                    Surface(
+                        color = ObsidianBlack.copy(alpha = 0.72f),
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isFavorite) Color(0xFFFFD54F) else PureWhite.copy(alpha = 0.25f)
+                        ),
+                        modifier = Modifier
+                            .size(26.dp)
+                            .focusProperties { canFocus = false }
+                            .then(
+                                if (onToggleFavorite != null) {
+                                    Modifier.clickable(onClick = onToggleFavorite)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isFavorite) StreamFlixIcons.Star else StreamFlixIcons.StarOutline,
+                                contentDescription = if (isFavorite) "Remove favorite channel" else "Add favorite channel",
+                                tint = if (isFavorite) Color(0xFFFFD54F) else PureWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
                 Surface(color = LivePulseRed, shape = RoundedCornerShape(4.dp)) {
                     Text(
                         text = if (item.channelNumber > 0) "CH ${item.channelNumber}" else "LIVE",

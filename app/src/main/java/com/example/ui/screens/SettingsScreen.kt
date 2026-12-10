@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -52,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.backup.AutoRefreshPolicy
+import com.example.data.backup.StreamFlixBackupManager
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistSourceType
 import com.example.data.parser.M3uExporter
@@ -79,6 +82,11 @@ fun SettingsScreen(
     onToggleSessionUnlock: () -> Unit,
     onSelectPlayerMode: (PlayerMode) -> Unit,
     onSelectExternalPackage: (String) -> Unit,
+    onSetAutoPlayNextEpisode: (Boolean) -> Unit,
+    onSetAutoRefreshIntervalHours: (Int) -> Unit,
+    onExportBackup: (Uri?) -> Unit,
+    onRestoreBackup: (Uri) -> Unit,
+    onOpenCategoryManager: () -> Unit,
     onExportMacPortalToM3u: (
         playlistId: Long,
         targetUri: Uri?,
@@ -120,6 +128,22 @@ fun SettingsScreen(
                 exportIncludeMovies,
                 exportIncludeSeries
             )
+        }
+    }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            onExportBackup(uri)
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onRestoreBackup(uri)
         }
     }
 
@@ -175,6 +199,267 @@ fun SettingsScreen(
                         modifier = Modifier.height(52.dp)
                     ) {
                         Text("Save", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
+        // Channel Groups & Smart Playback Card
+        item {
+            SettingsCard(title = "Channel Groups & Smart Playback", icon = StreamFlixIcons.Tune) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-Play Next Episode",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Show a Netflix-style Up Next countdown during the last 20 seconds of a series episode and auto-play the next episode.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = settings.autoPlayNextEpisode,
+                        onCheckedChange = onSetAutoPlayNextEpisode,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureWhite,
+                            checkedTrackColor = NetflixCrimson,
+                            uncheckedThumbColor = SilverText,
+                            uncheckedTrackColor = ElevatedCardSurface
+                        ),
+                        modifier = Modifier.testTag("autoplay_next_episode_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = SubtleBorder)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Categories & Channel Groups",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "${settings.pinnedCategories.size} pinned · ${settings.hiddenCategories.size} hidden · ${uiState.favoriteLiveChannels.size} favorite channels",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = onOpenCategoryManager,
+                    border = BorderStroke(1.dp, NetflixCrimson),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_manage_categories_button")
+                ) {
+                    Icon(
+                        imageVector = StreamFlixIcons.Tune,
+                        contentDescription = null,
+                        tint = PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Manage Categories & Hidden Groups",
+                        color = PureWhite,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+
+        // Auto-Refresh Sources & Settings Backup / Restore Card
+        item {
+            SettingsCard(title = "Auto-Refresh & Backup / Restore", icon = StreamFlixIcons.History) {
+                Text(
+                    text = "Automatic Source Refresh Schedule",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                Text(
+                    text = "Silently refresh active MAC portals and M3U links in the background when older than the selected interval.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AutoRefreshPolicy.supportedIntervalsHours, key = { "refresh_$it" }) { hours ->
+                        val selected = settings.autoRefreshIntervalHours == hours
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSetAutoRefreshIntervalHours(hours) },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            label = { Text(AutoRefreshPolicy.labelForHours(hours)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = NetflixCrimson,
+                                selectedLabelColor = PureWhite,
+                                selectedLeadingIconColor = PureWhite,
+                                containerColor = ElevatedCardSurface,
+                                labelColor = SilverText
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = SubtleBorder
+                            ),
+                            modifier = Modifier.testTag("auto_refresh_${hours}h")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(color = SubtleBorder)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "Backup & Restore Portals & Settings (.json)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite
+                )
+                Text(
+                    text = "Export all MAC portals, M3U links, viewer profiles, favorite channels, pinned/hidden groups, and parental settings to a single JSON file to migrate across Fire TV sticks or phones.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilverText
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val suggestedName = StreamFlixBackupManager.buildSuggestedFileName()
+                            try {
+                                createBackupLauncher.launch(suggestedName)
+                            } catch (_: ActivityNotFoundException) {
+                                onExportBackup(null)
+                            }
+                        },
+                        enabled = !uiState.isBackingUpOrRestoring,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NetflixCrimson,
+                            contentColor = PureWhite
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("export_backup_button")
+                    ) {
+                        if (uiState.isBackingUpOrRestoring) {
+                            CircularProgressIndicator(
+                                color = PureWhite,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Working…", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Icon(
+                                imageVector = StreamFlixIcons.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export Backup", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onExportBackup(null) },
+                        enabled = !uiState.isBackingUpOrRestoring,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("quick_save_backup_button")
+                    ) {
+                        Text("Quick Save", color = PureWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            openBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            // Handled gracefully on devices without a document picker
+                        }
+                    },
+                    enabled = !uiState.isBackingUpOrRestoring,
+                    border = BorderStroke(1.dp, NetflixCrimson),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("restore_backup_button")
+                ) {
+                    Icon(
+                        imageVector = StreamFlixIcons.FolderOpen,
+                        contentDescription = null,
+                        tint = PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Restore from Backup File (.json)",
+                        color = PureWhite,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                uiState.lastBackupSummary?.let { summary ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MatchGreen.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MatchGreen),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .testTag("backup_summary_banner")
+                    ) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PureWhite,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
                 }
             }

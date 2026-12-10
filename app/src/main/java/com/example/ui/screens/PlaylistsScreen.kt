@@ -95,7 +95,6 @@ fun PlaylistsScreen(
     ) -> Unit,
     onImportRawText: (name: String, rawText: String) -> Unit,
     onImportFileUri: (Uri) -> Unit,
-    onLoadStarterCatalog: () -> Unit,
     onRefreshPlaylist: (Long) -> Unit,
     onTogglePlaylistActive: (Long, Boolean) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
@@ -125,7 +124,7 @@ fun PlaylistsScreen(
 
     var stalkerPortalName by remember { mutableStateOf("") }
     var stalkerPortalUrl by remember { mutableStateOf("") }
-    var stalkerMacAddress by remember { mutableStateOf("00:1A:79:") }
+    var stalkerMacAddress by remember { mutableStateOf("") }
     var stalkerSerialNumber by remember { mutableStateOf("") }
     var stalkerDeviceId1 by remember { mutableStateOf("") }
     var stalkerDeviceId2 by remember { mutableStateOf("") }
@@ -1000,6 +999,12 @@ fun PlaylistsScreen(
                                 stalkerDeviceId2
                             )
                             stalkerPortalName = ""
+                            stalkerPortalUrl = ""
+                            stalkerMacAddress = ""
+                            stalkerSerialNumber = ""
+                            stalkerDeviceId1 = ""
+                            stalkerDeviceId2 = ""
+                            stalkerAdvancedExpanded = false
                             stalkerSectionExpanded = false
                         },
                         enabled = !uiState.isImportingPlaylist &&
@@ -1044,12 +1049,31 @@ fun PlaylistsScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = PureWhite
                 )
-                if (uiState.playlists.none { it.isBuiltIn }) {
-                    OutlinedButton(
-                        onClick = onLoadStarterCatalog,
-                        border = BorderStroke(1.dp, SubtleBorder)
+            }
+        }
+
+        if (uiState.playlists.isEmpty()) {
+            item(key = "saved_sources_empty") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElevatedCardSurface,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("Restore Starter Streams", color = PureWhite, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = "No IPTV sources added yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Use Auto-Detect Credentials, Add M3U Playlist, or Add MAC / Stalker Portal above to connect your own source.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
                     }
                 }
             }

@@ -76,6 +76,8 @@ fun BrowseScreen(
     onPlayClick: (MediaItemEntity) -> Unit,
     onExternalPlayClick: (MediaItemEntity) -> Unit,
     onToggleWatchlist: (MediaItemEntity) -> Unit,
+    onToggleFavoriteChannel: (MediaItemEntity) -> Unit,
+    onOpenCategoryManager: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onToggleUnlockSession: () -> Unit,
     modifier: Modifier = Modifier,
@@ -83,6 +85,9 @@ fun BrowseScreen(
     topOverlay: (@Composable () -> Unit)? = null
 ) {
     val destination = uiState.currentDestination
+    val hiddenCategories = uiState.settings.hiddenCategories
+    val pinnedCategories = uiState.settings.pinnedCategories
+    val favoriteChannelKeys = uiState.settings.favoriteChannelKeys
 
     val scopedItems = remember(uiState.allItems, uiState.liveItems, uiState.movieItems, destination) {
         when (destination) {
@@ -93,18 +98,44 @@ fun BrowseScreen(
         }
     }
 
-    val availableCategories = remember(scopedItems) {
-        CatalogPriority.sortCategoriesKannadaFirst(scopedItems.map { it.groupTitle }.distinct())
+    val rawCategories = remember(scopedItems) {
+        scopedItems.map { it.groupTitle }.distinct()
     }
 
-    val filteredItems = remember(scopedItems, uiState.selectedCategoryFilter) {
-        val cat = uiState.selectedCategoryFilter
-        if (cat.isNullOrBlank()) scopedItems else scopedItems.filter { it.groupTitle == cat }
+    val hiddenInScopeCount = remember(rawCategories, hiddenCategories) {
+        rawCategories.count { it in hiddenCategories }
     }
 
-    val filteredSeries = remember(uiState.seriesGroups, uiState.selectedCategoryFilter) {
+    val availableCategories = remember(rawCategories, hiddenCategories, pinnedCategories) {
+        CatalogPriority.sortAndFilterCategories(rawCategories, hiddenCategories, pinnedCategories)
+    }
+
+    val visibleScopedItems = remember(scopedItems, hiddenCategories) {
+        if (hiddenCategories.isEmpty()) {
+            scopedItems
+        } else {
+            val visible = scopedItems.filterNot { it.groupTitle in hiddenCategories }
+            visible.ifEmpty { scopedItems }
+        }
+    }
+
+    val visibleSeriesGroups = remember(uiState.seriesGroups, hiddenCategories) {
+        if (hiddenCategories.isEmpty()) {
+            uiState.seriesGroups
+        } else {
+            val visible = uiState.seriesGroups.filterNot { it.groupTitle in hiddenCategories }
+            visible.ifEmpty { uiState.seriesGroups }
+        }
+    }
+
+    val filteredItems = remember(visibleScopedItems, uiState.selectedCategoryFilter) {
         val cat = uiState.selectedCategoryFilter
-        if (cat.isNullOrBlank()) uiState.seriesGroups else uiState.seriesGroups.filter { it.groupTitle == cat }
+        if (cat.isNullOrBlank()) visibleScopedItems else visibleScopedItems.filter { it.groupTitle == cat }
+    }
+
+    val filteredSeries = remember(visibleSeriesGroups, uiState.selectedCategoryFilter) {
+        val cat = uiState.selectedCategoryFilter
+        if (cat.isNullOrBlank()) visibleSeriesGroups else visibleSeriesGroups.filter { it.groupTitle == cat }
     }
 
     val isCurrentTabEmpty = when (destination) {
@@ -195,25 +226,31 @@ fun BrowseScreen(
         }
     }
 
-    val groupedLive = remember(filteredItems) {
-        filteredItems.filter { it.contentType == ContentType.LIVE_TV }.groupBy { it.groupTitle }
+    val groupedLive = remember(filteredItems, pinnedCategories) {
+        val byGroup = filteredItems.filter { it.contentType == ContentType.LIVE_TV }.groupBy { it.groupTitle }
+        val orderedKeys = CatalogPriority.sortCategoriesWithPins(byGroup.keys.toList(), pinnedCategories)
+        orderedKeys.mapNotNull { key -> byGroup[key]?.let { key to it } }
     }
-    val groupedMovies = remember(filteredItems) {
-        filteredItems.filter { it.contentType == ContentType.MOVIE }.groupBy { it.groupTitle }
+    val groupedMovies = remember(filteredItems, pinnedCategories) {
+        val byGroup = filteredItems.filter { it.contentType == ContentType.MOVIE }.groupBy { it.groupTitle }
+        val orderedKeys = CatalogPriority.sortCategoriesWithPins(byGroup.keys.toList(), pinnedCategories)
+        orderedKeys.mapNotNull { key -> byGroup[key]?.let { key to it } }
     }
-    val groupedSeries = remember(filteredSeries) {
-        filteredSeries.groupBy { it.groupTitle }
+    val groupedSeries = remember(filteredSeries, pinnedCategories) {
+        val byGroup = filteredSeries.groupBy { it.groupTitle }
+        val orderedKeys = CatalogPriority.sortCategoriesWithPins(byGroup.keys.toList(), pinnedCategories)
+        orderedKeys.mapNotNull { key -> byGroup[key]?.let { key to it } }
     }
 
     val isCategoryFiltered = !uiState.selectedCategoryFilter.isNullOrBlank()
     val homeLiveGroups = remember(groupedLive, isCategoryFiltered) {
-        if (isCategoryFiltered) groupedLive.entries.toList() else groupedLive.entries.take(6)
+        if (isCategoryFiltered) groupedLive else groupedLive.take(6)
     }
     val homeMovieGroups = remember(groupedMovies, isCategoryFiltered) {
-        if (isCategoryFiltered) groupedMovies.entries.toList() else groupedMovies.entries.take(6)
+        if (isCategoryFiltered) groupedMovies else groupedMovies.take(6)
     }
     val homeSeriesGroups = remember(groupedSeries, isCategoryFiltered) {
-        if (isCategoryFiltered) groupedSeries.entries.toList() else groupedSeries.entries.take(6)
+        if (isCategoryFiltered) groupedSeries else groupedSeries.take(6)
     }
 
     val listState = rememberLazyListState()
@@ -252,7 +289,7 @@ fun BrowseScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (uiState.settings.parentalEnabled) {
-            item(key = "parental_banner") {
+            item(key = "parental_banner", contentType = "banner") {
                 Surface(
                     onClick = onToggleUnlockSession,
                     color = if (uiState.settings.kidsModeEnabled) KidsBlue.copy(alpha = 0.16f) else ElevatedCardSurface,
@@ -301,7 +338,7 @@ fun BrowseScreen(
         }
 
         // Full-Bleed Crimson-Framed Cinematic Hero Stage
-        item(key = "hero_billboard") {
+        item(key = "hero_billboard", contentType = "hero") {
             NetflixHeroBillboard(
                 item = heroItem,
                 isLocked = isItemLocked(heroItem),
@@ -325,13 +362,47 @@ fun BrowseScreen(
             )
         }
 
-        // Category Filter Chips Strip
-        if (availableCategories.size > 1) {
-            item(key = "category_chips") {
+        // Category Filter Chips Strip + Manage Groups Trigger
+        if (availableCategories.size > 1 || hiddenInScopeCount > 0) {
+            item(key = "category_chips", contentType = "chips") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item(key = "manage_groups_chip") {
+                        FilterChip(
+                            selected = hiddenInScopeCount > 0 || pinnedCategories.isNotEmpty(),
+                            onClick = onOpenCategoryManager,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = StreamFlixIcons.Tune,
+                                    contentDescription = "Manage category groups",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (hiddenInScopeCount > 0) "Groups ($hiddenInScopeCount hidden)"
+                                    else "Manage Groups"
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = NetflixCrimson.copy(alpha = 0.24f),
+                                selectedLabelColor = PureWhite,
+                                selectedLeadingIconColor = NetflixCrimson,
+                                containerColor = ElevatedCardSurface,
+                                labelColor = PureWhite,
+                                iconColor = NetflixCrimson
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = hiddenInScopeCount > 0 || pinnedCategories.isNotEmpty(),
+                                borderColor = NetflixCrimson.copy(alpha = 0.6f),
+                                selectedBorderColor = NetflixCrimson
+                            ),
+                            modifier = Modifier.testTag("manage_groups_button")
+                        )
+                    }
                     item {
                         FilterChip(
                             selected = uiState.selectedCategoryFilter == null,
@@ -351,22 +422,36 @@ fun BrowseScreen(
                             modifier = Modifier.testTag("filter_cat_all")
                         )
                     }
-                    items(availableCategories, key = { "cat_$it" }) { category ->
+                    items(availableCategories, key = { "cat_$it" }, contentType = { "category_chip" }) { category ->
                         val selected = uiState.selectedCategoryFilter == category
+                        val isPinned = category in pinnedCategories
                         FilterChip(
                             selected = selected,
                             onClick = { onSelectCategory(if (selected) null else category) },
+                            leadingIcon = if (isPinned) {
+                                {
+                                    Icon(
+                                        imageVector = StreamFlixIcons.PushPin,
+                                        contentDescription = "Pinned group",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             label = { Text(category) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = PureWhite,
                                 selectedLabelColor = ObsidianBlack,
+                                selectedLeadingIconColor = ObsidianBlack,
                                 containerColor = ElevatedCardSurface,
-                                labelColor = SilverText
+                                labelColor = SilverText,
+                                iconColor = androidx.compose.ui.graphics.Color(0xFFFFD54F)
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = selected,
-                                borderColor = SubtleBorder
+                                borderColor = if (isPinned) androidx.compose.ui.graphics.Color(0xFFFFD54F).copy(alpha = 0.5f) else SubtleBorder
                             )
                         )
                     }
@@ -374,9 +459,49 @@ fun BrowseScreen(
             }
         }
 
+        // Dedicated Favorite Live TV Channels Swimlane (pinned at top of Live TV & Home!)
+        if ((destination == AppDestination.LIVE_TV || destination == AppDestination.HOME) &&
+            uiState.favoriteLiveChannels.isNotEmpty() &&
+            uiState.selectedCategoryFilter == null
+        ) {
+            item(key = "favorite_live_channels_lane", contentType = "swimlane") {
+                Column {
+                    NetflixSwimlaneHeader(
+                        title = "★ Favorite Channels",
+                        badge = "${uiState.favoriteLiveChannels.size} STARRED"
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(uiState.favoriteLiveChannels, key = { "fav_ch_${it.id}" }, contentType = { "widescreen_card" }) { channel ->
+                            val cardKey = "fav_ch_${channel.id}"
+                            val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
+                            MediaPosterCard(
+                                item = channel,
+                                isLocked = isItemLocked(channel),
+                                isWidescreen = true,
+                                isFavorite = true,
+                                onToggleFavorite = { onToggleFavoriteChannel(channel) },
+                                onFocused = {
+                                    lastNavigatedCardKey = cardKey
+                                    onCardFocused(channel)
+                                },
+                                onClick = {
+                                    lastNavigatedCardKey = cardKey
+                                    onPlayClick(channel)
+                                },
+                                modifier = Modifier.focusRequester(cardRequester)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Continue Watching Swimlane on Home, Movies, AND Series (direct resume where left off!)
         if (continueWatchingForTab.isNotEmpty()) {
-            item(key = "continue_watching_lane_${destination.name}") {
+            item(key = "continue_watching_lane_${destination.name}", contentType = "swimlane") {
                 val laneTitle = when (destination) {
                     AppDestination.MOVIES -> "Continue Watching Movies"
                     AppDestination.SERIES -> "Continue Watching Series"
@@ -391,7 +516,7 @@ fun BrowseScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(continueWatchingForTab, key = { "cw_${it.id}" }) { item ->
+                        items(continueWatchingForTab, key = { "cw_${it.id}" }, contentType = { "widescreen_card" }) { item ->
                             val cardKey = "cw_${item.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             val resumeLabel = buildString {
@@ -432,14 +557,14 @@ fun BrowseScreen(
             val distinctWatchlist = uiState.watchlistItems.distinctBy {
                 if (it.contentType == ContentType.SERIES && it.seriesName.isNotBlank()) "s_${it.seriesName}" else "i_${it.id}"
             }
-            item(key = "home_watchlist_lane") {
+            item(key = "home_watchlist_lane", contentType = "swimlane") {
                 Column {
                     NetflixSwimlaneHeader(title = "My List", badge = "${distinctWatchlist.size}")
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(distinctWatchlist, key = { "wl_${it.id}" }) { item ->
+                        items(distinctWatchlist, key = { "wl_${it.id}" }, contentType = { "poster_card" }) { item ->
                             val cardKey = "wl_${item.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             MediaPosterCard(
@@ -468,7 +593,7 @@ fun BrowseScreen(
             uiState.liveItems.isNotEmpty() &&
             uiState.selectedCategoryFilter == null
         ) {
-            item(key = "top_10_live") {
+            item(key = "top_10_live", contentType = "top10_swimlane") {
                 Column {
                     NetflixSwimlaneHeader(title = "Top 10 Live Channels Today", badge = "DIRECT PLAY")
                     Top10LiveRow(
@@ -497,7 +622,7 @@ fun BrowseScreen(
             uiState.selectedCategoryFilter == null
         ) {
             val featuredMovies = uiState.movieItems.take(24)
-            item(key = "home_featured_movies") {
+            item(key = "home_featured_movies", contentType = "swimlane") {
                 Column {
                     NetflixSwimlaneHeader(
                         title = "Movies For You",
@@ -507,7 +632,7 @@ fun BrowseScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(featuredMovies, key = { "home_feat_movie_${it.id}" }) { movie ->
+                        items(featuredMovies, key = { "home_feat_movie_${it.id}" }, contentType = { "poster_card" }) { movie ->
                             val cardKey = "home_feat_movie_${movie.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             MediaPosterCard(
@@ -542,7 +667,7 @@ fun BrowseScreen(
             uiState.selectedCategoryFilter == null
         ) {
             val featuredSeries = uiState.seriesGroups.take(24)
-            item(key = "home_featured_series") {
+            item(key = "home_featured_series", contentType = "swimlane") {
                 Column {
                     NetflixSwimlaneHeader(
                         title = "Series & Shows",
@@ -552,7 +677,7 @@ fun BrowseScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(featuredSeries, key = { "home_feat_series_${it.seriesName}" }) { series ->
+                        items(featuredSeries, key = { "home_feat_series_${it.seriesName}" }, contentType = { "poster_card" }) { series ->
                             val cardKey = "home_feat_series_${series.seriesName}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             val seasonCount = series.seasons.size
@@ -588,9 +713,9 @@ fun BrowseScreen(
 
         // Live TV Category Swimlanes — clicking any Live channel card plays it directly!
         if (destination == AppDestination.HOME || destination == AppDestination.LIVE_TV) {
-            val liveEntries = if (destination == AppDestination.HOME) homeLiveGroups else groupedLive.entries.toList()
+            val liveEntries = if (destination == AppDestination.HOME) homeLiveGroups else groupedLive
             liveEntries.forEach { (groupName, channels) ->
-                item(key = "live_group_$groupName") {
+                item(key = "live_group_$groupName", contentType = "swimlane") {
                     Column {
                         NetflixSwimlaneHeader(
                             title = if (destination == AppDestination.HOME) "Live · $groupName" else groupName,
@@ -600,13 +725,15 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(channels, key = { "live_${groupName}_${it.id}" }) { channel ->
+                            items(channels, key = { "live_${groupName}_${it.id}" }, contentType = { "widescreen_card" }) { channel ->
                                 val cardKey = "live_${groupName}_${channel.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = channel,
                                     isLocked = isItemLocked(channel),
                                     isWidescreen = true,
+                                    isFavorite = channel.favoriteChannelKey() in favoriteChannelKeys,
+                                    onToggleFavorite = { onToggleFavoriteChannel(channel) },
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
                                         onCardFocused(channel)
@@ -626,9 +753,9 @@ fun BrowseScreen(
 
         // Movies Category Swimlanes (shows progress bar & resume label if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.MOVIES) {
-            val movieEntries = if (destination == AppDestination.HOME) homeMovieGroups else groupedMovies.entries.toList()
+            val movieEntries = if (destination == AppDestination.HOME) homeMovieGroups else groupedMovies
             movieEntries.forEach { (groupName, movies) ->
-                item(key = "movie_group_$groupName") {
+                item(key = "movie_group_$groupName", contentType = "swimlane") {
                     Column {
                         NetflixSwimlaneHeader(
                             title = groupName,
@@ -638,7 +765,7 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(movies, key = { "movie_${groupName}_${it.id}" }) { movie ->
+                            items(movies, key = { "movie_${groupName}_${it.id}" }, contentType = { "poster_card" }) { movie ->
                                 val cardKey = "movie_${groupName}_${movie.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
@@ -670,9 +797,9 @@ fun BrowseScreen(
 
         // Series Category Swimlanes (shows resume progress & episode badge if partially watched)
         if (destination == AppDestination.HOME || destination == AppDestination.SERIES) {
-            val seriesEntries = if (destination == AppDestination.HOME) homeSeriesGroups else groupedSeries.entries.toList()
+            val seriesEntries = if (destination == AppDestination.HOME) homeSeriesGroups else groupedSeries
             seriesEntries.forEach { (groupName, shows) ->
-                item(key = "series_group_$groupName") {
+                item(key = "series_group_$groupName", contentType = "swimlane") {
                     Column {
                         NetflixSwimlaneHeader(
                             title = groupName,
@@ -682,7 +809,7 @@ fun BrowseScreen(
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(shows, key = { "series_${groupName}_${it.seriesName}" }) { series ->
+                            items(shows, key = { "series_${groupName}_${it.seriesName}" }, contentType = { "poster_card" }) { series ->
                                 val cardKey = "series_${groupName}_${series.seriesName}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 val seasonCount = series.seasons.size

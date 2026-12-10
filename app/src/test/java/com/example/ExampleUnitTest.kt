@@ -1,10 +1,15 @@
 package com.example
 
+import com.example.data.backup.AutoRefreshPolicy
+import com.example.data.backup.StreamFlixBackupManager
+import com.example.data.model.AppSettings
 import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
+import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
+import com.example.data.model.UserProfile
 import com.example.data.network.PhoneCredentialSyncServer
 import com.example.data.network.PhoneSyncedMacCredentials
 import com.example.data.parser.CredentialAutoDetector
@@ -782,7 +787,193 @@ class ExampleUnitTest {
         assertFalse(StalkerPortalClient.isBase64JsonCmd("/media/file_12345.mpg"))
         assertFalse(StalkerPortalClient.isBase64JsonCmd("ffmpeg http://localhost/ch/123"))
     }
+
+    @Test
+    fun categoryGroupsAndFavoriteChannelKeys_preservePinOrderHideGroupsAndSurviveRefresh() {
+        val rawGroups = listOf("Hindi Movies", "Sports HD", "IN | KANNADA", "Kids", "News 24x7")
+        val hidden = setOf("News 24x7", "Hindi Movies")
+        val pinned = listOf("Kids", "Sports HD")
+
+        val visibleOrdered = CatalogPriority.sortAndFilterCategories(
+            categories = rawGroups,
+            hiddenCategories = hidden,
+            pinnedCategories = pinned
+        )
+        // Pinned groups come first in exact user order, then Kannada groups, hidden excluded
+        assertEquals(listOf("Kids", "Sports HD", "IN | KANNADA"), visibleOrdered)
+
+        // Favorite channel key stays identical even when Room assigns a new auto-increment ID after portal refresh
+        val beforeRefresh = MediaItemEntity(
+            id = 101L,
+            playlistId = 7L,
+            title = "  Udaya TV HD ",
+            streamUrl = "http://cdn.example.com/101.ts",
+            contentType = ContentType.LIVE_TV
+        )
+        val afterRefresh = beforeRefresh.copy(id = 9876L, title = "udaya tv hd")
+        assertEquals(beforeRefresh.favoriteChannelKey(), afterRefresh.favoriteChannelKey())
+        assertEquals("7:udaya tv hd", beforeRefresh.favoriteChannelKey())
+    }
+
+    @Test
+    fun upNextAutoPlayLogic_triggersInFinal20SecondsOrOnEndAndRespectsGuards() {
+        val logic = com.example.ui.components.UpNextAutoPlayLogic
+
+        // Series episode with 15s left -> should show Up Next
+        assertTrue(
+            logic.shouldShowUpNext(
+                isLive = false,
+                isSeries = true,
+                hasNextEpisode = true,
+                autoPlayEnabled = true,
+                isDismissed = false,
+                positionMs = 1_785_000L,
+                durationMs = 1_800_000L,
+                playbackEnded = false
+            )
+        )
+        assertEquals(
+            15,
+            logic.computeInitialCountdownSec(
+                positionMs = 1_785_000L,
+                durationMs = 1_800_000L,
+                playbackEnded = false
+            )
+        )
+
+        // More than 20s left -> should NOT show yet
+        assertFalse(
+            logic.shouldShowUpNext(
+                isLive = false,
+                isSeries = true,
+                hasNextEpisode = true,
+                autoPlayEnabled = true,
+                isDismissed = false,
+                positionMs = 1_700_000L,
+                durationMs = 1_800_000L,
+                playbackEnded = false
+            )
+        )
+
+        // Playback ended -> should show with default 10s countdown
+        assertTrue(
+            logic.shouldShowUpNext(
+                isLive = false,
+                isSeries = true,
+                hasNextEpisode = true,
+                autoPlayEnabled = true,
+                isDismissed = false,
+                positionMs = 1_800_000L,
+                durationMs = 1_800_000L,
+                playbackEnded = true
+            )
+        )
+        assertEquals(
+            logic.DEFAULT_COUNTDOWN_SECONDS,
+            logic.computeInitialCountdownSec(1_800_000L, 1_800_000L, playbackEnded = true)
+        )
+
+        // Disabled setting, dismissed state, movies, live TV, or short clips (<30s) -> must NOT show
+        assertFalse(
+            logic.shouldShowUpNext(false, true, true, autoPlayEnabled = false, false, 1_790_000L, 1_800_000L, false)
+        )
+        assertFalse(
+            logic.shouldShowUpNext(false, true, true, true, isDismissed = true, 1_790_000L, 1_800_000L, true)
+        )
+        assertFalse(
+            logic.shouldShowUpNext(false, isSeries = false, true, true, false, 1_790_000L, 1_800_000L, true)
+        )
+        assertFalse(
+            logic.shouldShowUpNext(isLive = true, true, true, true, false, 1_790_000L, 1_800_000L, true)
+        )
+        assertFalse(
+            logic.shouldShowUpNext(false, true, true, true, false, 10_000L, 20_000L, false)
+        )
+    }
+
+    @Test
+    fun autoRefreshPolicy_selectsOnlyDueActiveRemoteSources() {
+        val nowMs = 1_750_000_000_000L
+        val hourMs = 3_600_000L
+
+        val staleStalker = PlaylistEntity(
+            id = 1L,
+            name = "Stale MAC",
+            sourceUrl = "http://portal.example.com/c/",
+            sourceType = PlaylistSourceType.STALKER_PORTAL,
+            macAddress = "00:1A:79:11:22:33",
+            isActive = true,
+            lastUpdated = nowMs - 30 * hourMs
+        )
+        val freshM3u = PlaylistEntity(
+            id = 2L,
+            name = "Fresh M3U",
+            sourceUrl = "https://cdn.example.com/list.m3u",
+            sourceType = PlaylistSourceType.M3U,
+            isActive = true,
+            lastUpdated = nowMs - 6 * hourMs
+        )
+        val staleM3u = PlaylistEntity(
+            id = 3L,
+            name = "Stale M3U",
+            sourceUrl = "https://cdn.example.com/old.m3u",
+            sourceType = PlaylistSourceType.M3U,
+            isActive = true,
+            lastUpdated = nowMs - 25 * hourMs
+        )
+        val inactivePortal = staleStalker.copy(id = 4L, isActive = false)
+        val builtInSource = staleM3u.copy(id = 5L, isBuiltIn = true)
+        val pastedLocalM3u = staleM3u.copy(id = 6L, sourceUrl = "local://pasted")
+
+        val all = listOf(staleStalker, freshM3u, staleM3u, inactivePortal, builtInSource, pastedLocalM3u)
+
+        // Disabled (0h) returns empty
+        assertTrue(AutoRefreshPolicy.findDuePlaylists(all, intervalHours = 0, nowMs = nowMs).isEmpty())
+
+        // Daily (24h) selects only active non-built-in remote sources older than 24h
+        val dueDaily = AutoRefreshPolicy.findDuePlaylists(all, intervalHours = 24, nowMs = nowMs)
+        assertEquals(listOf(1L, 3L), dueDaily.map { it.id })
+
+        // Every 3 days (72h) selects none yet
+        assertTrue(AutoRefreshPolicy.findDuePlaylists(all, intervalHours = 72, nowMs = nowMs).isEmpty())
+
+        assertEquals("Off", AutoRefreshPolicy.labelForHours(0))
+        assertEquals("Daily (24h)", AutoRefreshPolicy.labelForHours(24))
+        assertEquals("Weekly", AutoRefreshPolicy.labelForHours(168))
+    }
+
+    @Test
+    fun backupManager_normalizesMatchKeyAndRemapsFavoriteChannelIds() {
+        val k1 = StreamFlixBackupManager.playlistMatchKey(
+            sourceType = PlaylistSourceType.STALKER_PORTAL,
+            sourceUrl = "  HTTP://Portal.Example.com/c/  ",
+            macAddress = "00:1a:79:ab:cd:ef"
+        )
+        val k2 = StreamFlixBackupManager.playlistMatchKey(
+            sourceType = PlaylistSourceType.STALKER_PORTAL,
+            sourceUrl = "http://portal.example.com/c",
+            macAddress = "00:1A:79:AB:CD:EF"
+        )
+        assertEquals(k1, k2)
+        assertTrue(StreamFlixBackupManager.buildSuggestedFileName().endsWith(".json"))
+
+        val portable = listOf(
+            com.example.data.backup.BackupFavoriteEntry(
+                sourceType = PlaylistSourceType.STALKER_PORTAL,
+                sourceUrl = "http://portal.example.com/c/",
+                macAddress = "00:1A:79:AB:CD:EF",
+                titleLower = "udaya tv hd"
+            )
+        )
+        val remapped = StreamFlixBackupManager.remapFavoriteKeys(
+            portableEntries = portable,
+            fallbackRawKeys = setOf("7:udaya tv hd"),
+            playlistIdByMatchKey = mapOf(k2 to 42L)
+        )
+        assertEquals(setOf("42:udaya tv hd"), remapped)
+    }
 }
+
 
 
 

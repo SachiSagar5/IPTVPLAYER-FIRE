@@ -3,6 +3,10 @@ package com.example.data.repository
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import com.example.data.backup.AutoRefreshPolicy
+import com.example.data.backup.BackupExportSummary
+import com.example.data.backup.BackupRestoreSummary
+import com.example.data.backup.StreamFlixBackupManager
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDao
 import com.example.data.model.AppSettings
@@ -23,6 +27,7 @@ import com.example.data.stalker.StalkerCredentials
 import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -80,28 +85,9 @@ class IptvRepository(
     val activeGroups: Flow<List<String>> = dao.observeActiveGroups()
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
-    suspend fun ensureStarterPlaylistLoaded() {
+    suspend fun removeBuiltInStarterPlaylists() {
         withContext(Dispatchers.IO) {
-            if (dao.getPlaylistCount() == 0) {
-                loadStarterPlaylist()
-            }
-        }
-    }
-
-    suspend fun loadStarterPlaylist(): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val playlistId = dao.insertPlaylist(
-                PlaylistEntity(
-                    name = StarterCatalogM3u.STARTER_PLAYLIST_NAME,
-                    sourceUrl = StarterCatalogM3u.STARTER_SOURCE_URL,
-                    sourceType = PlaylistSourceType.M3U,
-                    isBuiltIn = true,
-                    isActive = true
-                )
-            )
-            val parsed = M3uParser.parse(StarterCatalogM3u.SAMPLE_M3U_CONTENT, playlistId)
-            dao.replacePlaylistItems(playlistId, parsed)
-            parsed.size
+            dao.deleteBuiltInPlaylists()
         }
     }
 
@@ -492,6 +478,111 @@ class IptvRepository(
         dao.clearContinueWatchingItem(itemId)
     }
 
+    // --- Auto-Refresh Sources & Settings Backup/Restore ---
+
+    suspend fun autoRefreshDuePlaylists(): Int = withContext(Dispatchers.IO) {
+        val currentSettings = settingsStore.settingsFlow.first()
+        val intervalHours = currentSettings.autoRefreshIntervalHours
+        if (intervalHours <= 0) return@withContext 0
+
+        val allPlaylists = dao.getAllPlaylistsOnce()
+        val due = AutoRefreshPolicy.findDuePlaylists(
+            playlists = allPlaylists,
+            intervalHours = intervalHours,
+            nowMs = System.currentTimeMillis()
+        )
+        if (due.isEmpty()) return@withContext 0
+
+        var refreshedCount = 0
+        for (playlist in due) {
+            val res = refreshPlaylist(playlist.id)
+            if (res.isSuccess) refreshedCount++
+        }
+        refreshedCount
+    }
+
+    suspend fun exportBackupToJson(targetUri: Uri?): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val currentPlaylists = dao.getAllPlaylistsOnce().filterNot { it.isBuiltIn }
+            val currentSettings = settingsStore.settingsFlow.first()
+            val jsonText = StreamFlixBackupManager.serializeBackup(currentPlaylists, currentSettings)
+            val suggestedName = StreamFlixBackupManager.buildSuggestedFileName()
+
+            val savedLocation = if (targetUri != null) {
+                context.contentResolver.openOutputStream(targetUri)?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                    writer.write(jsonText)
+                } ?: throw IOException("Could not open destination file for backup.")
+                suggestedName
+            } else {
+                val docsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
+                if (!docsDir.exists()) docsDir.mkdirs()
+                val outFile = File(docsDir, suggestedName)
+                outFile.writeText(jsonText, Charsets.UTF_8)
+                outFile.absolutePath
+            }
+
+            BackupExportSummary(
+                savedLocation = savedLocation,
+                playlistCount = currentPlaylists.size,
+                favoriteCount = currentSettings.favoriteChannelKeys.size,
+                pinnedGroupsCount = currentSettings.pinnedCategories.size,
+                hiddenGroupsCount = currentSettings.hiddenCategories.size
+            )
+        }
+    }
+
+    suspend fun restoreBackupFromUri(uri: Uri): Result<BackupRestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val jsonText = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                it.readText()
+            } ?: throw IOException("Could not read the selected backup file.")
+            val payload = StreamFlixBackupManager.parseBackup(jsonText).getOrThrow()
+
+            val existing = dao.getAllPlaylistsOnce()
+            val idByMatchKey = HashMap<String, Long>(existing.size + payload.playlists.size)
+            for (p in existing) {
+                idByMatchKey[StreamFlixBackupManager.playlistMatchKey(p.sourceType, p.sourceUrl, p.macAddress)] = p.id
+            }
+
+            var addedCount = 0
+            var existingCount = 0
+            val newlyAddedIds = mutableListOf<Long>()
+
+            for (backupPlaylist in payload.playlists) {
+                val matchKey = StreamFlixBackupManager.playlistMatchKey(
+                    backupPlaylist.sourceType,
+                    backupPlaylist.sourceUrl,
+                    backupPlaylist.macAddress
+                )
+                val existingId = idByMatchKey[matchKey]
+                if (existingId != null) {
+                    existingCount++
+                } else {
+                    val insertedId = dao.insertPlaylist(backupPlaylist.copy(id = 0L, isBuiltIn = false))
+                    idByMatchKey[matchKey] = insertedId
+                    newlyAddedIds.add(insertedId)
+                    addedCount++
+                }
+            }
+
+            val remappedFavorites = StreamFlixBackupManager.remapFavoriteKeys(
+                portableEntries = payload.portableFavorites,
+                fallbackRawKeys = payload.settings.favoriteChannelKeys,
+                playlistIdByMatchKey = idByMatchKey
+            )
+            settingsStore.restoreBackupSettings(payload.settings, remappedFavorites)
+
+            BackupRestoreSummary(
+                addedPlaylists = addedCount,
+                existingPlaylists = existingCount,
+                restoredFavorites = remappedFavorites.size,
+                restoredPinnedGroups = payload.settings.pinnedCategories.size,
+                restoredHiddenGroups = payload.settings.hiddenCategories.size,
+                newlyAddedPlaylistIds = newlyAddedIds
+            )
+        }
+    }
+
     // Settings delegations
     suspend fun setParentalPin(pin: String, enabled: Boolean = true) = settingsStore.setParentalPin(pin, enabled)
     suspend fun setParentalEnabled(enabled: Boolean) = settingsStore.setParentalEnabled(enabled)
@@ -505,6 +596,7 @@ class IptvRepository(
         settingsStore.addProfile(name, avatarIndex, isKids)
     suspend fun updateProfile(profile: UserProfile) = settingsStore.updateProfile(profile)
     suspend fun deleteProfile(profileId: String) = settingsStore.deleteProfile(profileId)
+    suspend fun setAutoRefreshIntervalHours(hours: Int) = settingsStore.setAutoRefreshIntervalHours(hours)
     fun verifyPin(rawPin: String, storedHash: String): Boolean = settingsStore.verifyPin(rawPin, storedHash)
 
     private fun PlaylistEntity.toStalkerCredentials() = StalkerCredentials(

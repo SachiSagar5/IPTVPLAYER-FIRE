@@ -38,6 +38,9 @@ interface StreamFlixDao {
     @Query("SELECT * FROM playlists ORDER BY lastUpdated DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
 
+    @Query("SELECT * FROM playlists ORDER BY lastUpdated DESC")
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity>
+
     @Query("SELECT COUNT(*) FROM playlists")
     suspend fun getPlaylistCount(): Int
 
@@ -58,6 +61,9 @@ interface StreamFlixDao {
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
+
+    @Query("DELETE FROM playlists WHERE isBuiltIn = 1")
+    suspend fun deleteBuiltInPlaylists()
 
     @Query(
         """
@@ -137,13 +143,21 @@ interface StreamFlixDao {
 
     @Transaction
     suspend fun replacePlaylistItems(playlistId: Long, items: List<MediaItemEntity>) {
-        val watchlistedUrls = getWatchlistedUrlsForPlaylist(playlistId).toSet()
+        val watchlistedUrls = getWatchlistedUrlsForPlaylist(playlistId).toHashSet()
         deleteMediaItemsByPlaylist(playlistId)
-        val merged = items.map { item ->
-            if (item.streamUrl in watchlistedUrls) item.copy(isInWatchlist = true) else item
+        val merged = if (watchlistedUrls.isEmpty()) {
+            items
+        } else {
+            items.map { item ->
+                if (item.streamUrl in watchlistedUrls) item.copy(isInWatchlist = true) else item
+            }
         }
-        merged.chunked(500).forEach { chunk ->
-            insertMediaItems(chunk)
+        var offset = 0
+        val batchSize = 1000
+        while (offset < merged.size) {
+            val end = (offset + batchSize).coerceAtMost(merged.size)
+            insertMediaItems(merged.subList(offset, end))
+            offset = end
         }
         updatePlaylistMeta(playlistId, merged.size, System.currentTimeMillis())
     }
@@ -213,7 +227,9 @@ abstract class StreamFlixDatabase : RoomDatabase() {
                     context.applicationContext,
                     StreamFlixDatabase::class.java,
                     "streamflix_iptv.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

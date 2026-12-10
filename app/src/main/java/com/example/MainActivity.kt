@@ -1,6 +1,11 @@
 package com.example
 
+import android.app.PictureInPictureParams
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -78,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.UserProfile
+import com.example.ui.components.CategoryManagerDialog
 import com.example.ui.components.ExternalPlayerChooserDialog
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.ParentalPinDialog
@@ -109,6 +115,13 @@ import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.StreamFlixViewModel
 
 class MainActivity : ComponentActivity() {
+    private var isInPipModeState by mutableStateOf(false)
+    private var hasActivePlayer: Boolean = false
+
+    private val isPipSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -117,7 +130,38 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             StreamFlixTheme {
-                StreamFlixApp()
+                StreamFlixApp(
+                    isInPipMode = isInPipModeState,
+                    isPipSupported = isPipSupported,
+                    onActivePlayerChanged = { active -> hasActivePlayer = active },
+                    onEnterPipMode = { enterPlayerPipMode() }
+                )
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (hasActivePlayer && isPipSupported && !isInPipModeState) {
+            enterPlayerPipMode()
+        }
+    }
+
+    private fun enterPlayerPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
             }
         }
     }
@@ -150,9 +194,19 @@ private val mobileBottomDestinations = listOf(
 )
 
 @Composable
-fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
+fun StreamFlixApp(
+    isInPipMode: Boolean = false,
+    isPipSupported: Boolean = false,
+    onActivePlayerChanged: (Boolean) -> Unit = {},
+    onEnterPipMode: () -> Unit = {},
+    viewModel: StreamFlixViewModel = viewModel()
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.activePlayerItem != null) {
+        onActivePlayerChanged(uiState.activePlayerItem != null)
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
@@ -349,6 +403,8 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                 onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
                                 onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
                                 onToggleWatchlist = viewModel::toggleWatchlist,
+                                onToggleFavoriteChannel = viewModel::toggleFavoriteChannel,
+                                onOpenCategoryManager = viewModel::openCategoryManager,
                                 onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
                                 onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
                                 modifier = Modifier.fillMaxSize()
@@ -385,7 +441,6 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onImportStalkerPortal = viewModel::importStalkerPortal,
                                     onImportRawText = viewModel::importM3uRawText,
                                     onImportFileUri = viewModel::importM3uFile,
-                                    onLoadStarterCatalog = viewModel::loadStarterCatalog,
                                     onRefreshPlaylist = viewModel::refreshPlaylist,
                                     onTogglePlaylistActive = viewModel::setPlaylistActive,
                                     onDeletePlaylist = viewModel::deletePlaylist,
@@ -405,6 +460,11 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                                     onToggleSessionUnlock = viewModel::requestUnlockOrRelockSession,
                                     onSelectPlayerMode = viewModel::setPlayerMode,
                                     onSelectExternalPackage = viewModel::setPreferredExternalPackage,
+                                    onSetAutoPlayNextEpisode = viewModel::setAutoPlayNextEpisode,
+                                    onSetAutoRefreshIntervalHours = viewModel::setAutoRefreshIntervalHours,
+                                    onExportBackup = viewModel::exportBackup,
+                                    onRestoreBackup = viewModel::restoreBackup,
+                                    onOpenCategoryManager = viewModel::openCategoryManager,
                                     onExportMacPortalToM3u = viewModel::exportMacPortalToM3u,
                                     onOpenQrPhoneSync = viewModel::startQrPhoneSync,
                                     onOpenPlaylistsScreen = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
@@ -493,7 +553,20 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 onZapLiveChannel = viewModel::zapLiveChannel,
                 onZapToChannelNumber = viewModel::zapToChannelNumber,
                 onSwitchEpisode = viewModel::switchSeriesEpisode,
-                onClose = viewModel::closePlayer
+                onClose = viewModel::closePlayer,
+                liveChannels = uiState.liveItems,
+                favoriteChannelKeys = uiState.settings.favoriteChannelKeys,
+                pinnedCategories = uiState.settings.pinnedCategories,
+                hiddenCategories = uiState.settings.hiddenCategories,
+                previousLiveChannel = uiState.previousLiveChannel,
+                nextEpisode = uiState.nextSeriesEpisode,
+                autoPlayNextEpisode = uiState.settings.autoPlayNextEpisode,
+                isInPipMode = isInPipMode,
+                isPipSupported = isPipSupported,
+                onSelectLiveChannel = viewModel::selectLiveChannelFromGuide,
+                onToggleLastChannel = viewModel::toggleLastLiveChannel,
+                onToggleFavoriteChannel = viewModel::toggleFavoriteChannel,
+                onEnterPipMode = onEnterPipMode
             )
         }
 
@@ -574,6 +647,22 @@ fun StreamFlixApp(viewModel: StreamFlixViewModel = viewModel()) {
                 errorMessage = prompt.errorMessage,
                 onPinComplete = viewModel::submitPin,
                 onDismiss = viewModel::dismissPinPrompt
+            )
+        }
+
+        // Category Groups Manager Dialog (Pin, Reorder, Hide/Show)
+        if (uiState.showCategoryManager) {
+            CategoryManagerDialog(
+                categoryCounts = uiState.categoryCounts,
+                hiddenCategories = uiState.settings.hiddenCategories,
+                pinnedCategories = uiState.settings.pinnedCategories,
+                onToggleHidden = viewModel::toggleCategoryHidden,
+                onTogglePinned = viewModel::toggleCategoryPinned,
+                onMovePinned = viewModel::movePinnedCategory,
+                onShowAll = viewModel::showAllCategories,
+                onHideAllExceptPinned = viewModel::hideAllExceptPinnedCategories,
+                onResetAll = viewModel::resetCategoryPreferences,
+                onDismiss = viewModel::closeCategoryManager
             )
         }
 

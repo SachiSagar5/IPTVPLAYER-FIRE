@@ -16,6 +16,7 @@ import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
 import com.example.data.model.SeriesGroup
 import com.example.data.model.UserProfile
+import com.example.data.backup.AutoRefreshPolicy
 import com.example.data.network.PhoneCredentialSyncServer
 import com.example.data.network.PhoneSyncedMacCredentials
 import com.example.data.network.QrSyncSessionState
@@ -24,6 +25,7 @@ import com.example.data.stalker.StalkerPortalClient
 import com.example.player.ExternalPlayerLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,7 +79,12 @@ data class StreamFlixUiState(
     val seriesGroups: List<SeriesGroup> = emptyList(),
     val watchlistItems: List<MediaItemEntity> = emptyList(),
     val continueWatching: List<MediaItemEntity> = emptyList(),
+    val favoriteLiveChannels: List<MediaItemEntity> = emptyList(),
+    val previousLiveChannel: MediaItemEntity? = null,
+    val nextSeriesEpisode: MediaItemEntity? = null,
+    val showCategoryManager: Boolean = false,
     val activeGroups: List<String> = emptyList(),
+    val categoryCounts: Map<String, Int> = emptyMap(),
     val selectedCategoryFilter: String? = null,
     val searchQuery: String = "",
     val searchTypeFilter: ContentType? = null,
@@ -94,6 +101,8 @@ data class StreamFlixUiState(
     val isExportingM3u: Boolean = false,
     val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
+    val isBackingUpOrRestoring: Boolean = false,
+    val lastBackupSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
     val hasCompletedInitialProfilePick: Boolean = false,
@@ -120,12 +129,16 @@ private data class LocalInteractionState(
     val selectedSeriesName: String? = null,
     val isLoadingSeriesEpisodes: Boolean = false,
     val activePlayerItem: MediaItemEntity? = null,
+    val previousLiveChannelId: Long? = null,
+    val showCategoryManager: Boolean = false,
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
     val isExportingM3u: Boolean = false,
     val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
+    val isBackingUpOrRestoring: Boolean = false,
+    val lastBackupSummary: String? = null,
     val isResolvingStream: Boolean = false,
     val showProfilePicker: Boolean = true,
     val hasCompletedInitialProfilePick: Boolean = false,
@@ -155,9 +168,11 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         val movies = ArrayList<MediaItemEntity>()
         val seriesEpisodes = ArrayList<MediaItemEntity>()
         val itemsById = HashMap<Long, MediaItemEntity>(prioritizedAll.size)
+        val categoryCounts = HashMap<String, Int>(64)
 
         for (item in prioritizedAll) {
             itemsById[item.id] = item
+            categoryCounts[item.groupTitle] = (categoryCounts[item.groupTitle] ?: 0) + 1
             when (item.contentType) {
                 ContentType.LIVE_TV -> live.add(item)
                 ContentType.MOVIE -> movies.add(item)
@@ -178,20 +193,49 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             seriesByName = seriesByName,
             watchlist = watchlist,
             continueWatching = continueWatching,
-            groups = prioritizedGroups
+            groups = prioritizedGroups,
+            categoryCounts = categoryCounts
+        )
+    }.flowOn(Dispatchers.Default)
+
+    // Pre-compute favorite channels off the main thread, decoupled from local UI/focus events
+    private val catalogWithSettingsFlow = combine(
+        catalogFlow,
+        repository.settings
+    ) { catalog, settings ->
+        val favoriteLiveChannels = if (settings.favoriteChannelKeys.isEmpty()) {
+            emptyList()
+        } else {
+            catalog.liveItems.filter { it.favoriteChannelKey() in settings.favoriteChannelKeys }
+        }
+        CatalogWithSettings(
+            catalog = catalog,
+            settings = settings,
+            favoriteLiveChannels = favoriteLiveChannels
         )
     }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<StreamFlixUiState> = combine(
-        catalogFlow,
-        repository.settings,
+        catalogWithSettingsFlow,
         localState,
         externalPlayers,
         phoneSyncServer.state
-    ) { catalog, settings, local, players, qrSession ->
+    ) { combined, local, players, qrSession ->
+        val catalog = combined.catalog
+        val settings = combined.settings
         val resolvedSpotlight = local.focusedSpotlightItemId?.let { catalog.itemsById[it] }
         val resolvedDetailItem = local.selectedDetailItemId?.let { catalog.itemsById[it] }
         val resolvedSeriesDetail = local.selectedSeriesName?.let { catalog.seriesByName[it] }
+        val previousLiveChannel = local.previousLiveChannelId
+            ?.let { catalog.itemsById[it] }
+            ?.takeIf { it.contentType == ContentType.LIVE_TV && it.id != local.activePlayerItem?.id }
+        val nextSeriesEpisode = local.activePlayerItem
+            ?.takeIf { it.contentType == ContentType.SERIES && it.seriesName.isNotBlank() }
+            ?.let { active ->
+                val episodes = catalog.seriesByName[active.seriesName]?.episodes ?: return@let null
+                val idx = episodes.indexOfFirst { it.id == active.id }
+                if (idx != -1) episodes.getOrNull(idx + 1) else null
+            }
 
         StreamFlixUiState(
             currentDestination = local.currentDestination,
@@ -202,7 +246,12 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             seriesGroups = catalog.seriesGroups,
             watchlistItems = catalog.watchlist,
             continueWatching = catalog.continueWatching,
+            favoriteLiveChannels = combined.favoriteLiveChannels,
+            previousLiveChannel = previousLiveChannel,
+            nextSeriesEpisode = nextSeriesEpisode,
+            showCategoryManager = local.showCategoryManager,
             activeGroups = catalog.groups,
+            categoryCounts = catalog.categoryCounts,
             selectedCategoryFilter = local.selectedCategoryFilter,
             searchQuery = local.searchQuery,
             searchTypeFilter = local.searchTypeFilter,
@@ -219,6 +268,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             isExportingM3u = local.isExportingM3u,
             exportProgressText = local.exportProgressText,
             lastExportSummary = local.lastExportSummary,
+            isBackingUpOrRestoring = local.isBackingUpOrRestoring,
+            lastBackupSummary = local.lastBackupSummary,
             isResolvingStream = local.isResolvingStream,
             showProfilePicker = local.showProfilePicker,
             hasCompletedInitialProfilePick = local.hasCompletedInitialProfilePick,
@@ -238,7 +289,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         viewModelScope.launch {
-            repository.ensureStarterPlaylistLoaded()
+            repository.removeBuiltInStarterPlaylists()
         }
         // Background pre-warm of active Stalker MAC portal sessions so first live channel click is instant
         viewModelScope.launch {
@@ -250,6 +301,18 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                             launch { repository.warmUpStalkerSession(portal) }
                         }
                     }
+            }
+        }
+        // Silent scheduled auto-refresh of stale sources after app startup settles
+        viewModelScope.launch {
+            delay(4_000L)
+            val refreshed = runCatching { repository.autoRefreshDuePlaylists() }.getOrDefault(0)
+            if (refreshed > 0) {
+                localState.update {
+                    it.copy(
+                        statusMessage = "Auto-refreshed $refreshed source${if (refreshed > 1) "s" else ""} in the background."
+                    )
+                }
             }
         }
     }
@@ -285,6 +348,11 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
             current.pinPrompt != null -> {
                 dismissPinPrompt()
+                true
+            }
+
+            current.showCategoryManager -> {
+                closeCategoryManager()
                 true
             }
 
@@ -564,10 +632,31 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun updatedPreviousLiveId(state: LocalInteractionState, nextItem: MediaItemEntity): Long? {
+        val current = state.activePlayerItem
+        return if (
+            nextItem.contentType == ContentType.LIVE_TV &&
+            current != null &&
+            current.contentType == ContentType.LIVE_TV &&
+            current.id != nextItem.id
+        ) {
+            current.id
+        } else {
+            state.previousLiveChannelId
+        }
+    }
+
     private fun resolveAndPlayBuiltIn(item: MediaItemEntity, forceRefresh: Boolean = false) {
         activePlayResolveJob?.cancel()
         if (!item.isStalkerDynamicLink) {
-            localState.update { it.copy(isResolvingStream = false, activePlayerItem = item, externalChooserItem = null) }
+            localState.update {
+                it.copy(
+                    isResolvingStream = false,
+                    previousLiveChannelId = updatedPreviousLiveId(it, item),
+                    activePlayerItem = item,
+                    externalChooserItem = null
+                )
+            }
             return
         }
         // IPTVnator fast path: static non-localhost live URLs open immediately in 0ms without blocking overlay
@@ -577,7 +666,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 streamUrl = directUrl,
                 userAgent = StalkerPortalClient.MAG_PLAYER_USER_AGENT
             )
-            localState.update { it.copy(isResolvingStream = false, activePlayerItem = directItem, externalChooserItem = null) }
+            localState.update {
+                it.copy(
+                    isResolvingStream = false,
+                    previousLiveChannelId = updatedPreviousLiveId(it, directItem),
+                    activePlayerItem = directItem,
+                    externalChooserItem = null
+                )
+            }
             return
         }
         activePlayResolveJob = viewModelScope.launch {
@@ -587,6 +683,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             localState.update {
                 it.copy(
                     isResolvingStream = false,
+                    previousLiveChannelId = updatedPreviousLiveId(it, playable),
                     activePlayerItem = playable,
                     statusMessage = resolved.exceptionOrNull()?.let { err ->
                         "Stalker link fallback used: ${err.localizedMessage ?: "token refresh failed"}"
@@ -675,13 +772,40 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         val state = uiState.value
         val current = state.activePlayerItem ?: return null
         val unlockedLive = state.liveItems.filterNot { isItemLocked(it, state) }
-        if (unlockedLive.size <= 1) return null
+        val hiddenGroups = state.settings.hiddenCategories
+        val visiblePool = if (hiddenGroups.isNotEmpty()) {
+            unlockedLive.filterNot { it.groupTitle in hiddenGroups }.takeIf { it.size > 1 } ?: unlockedLive
+        } else {
+            unlockedLive
+        }
+        if (visiblePool.size <= 1) return null
 
-        val idx = unlockedLive.indexOfFirst { it.id == current.id }
-        val nextIdx = if (idx == -1) 0 else (idx + delta).mod(unlockedLive.size)
-        val nextChannel = unlockedLive[nextIdx]
+        val idx = visiblePool.indexOfFirst { it.id == current.id }
+        val nextIdx = if (idx == -1) 0 else (idx + delta).mod(visiblePool.size)
+        val nextChannel = visiblePool[nextIdx]
         resolveAndPlayBuiltIn(nextChannel)
         return nextChannel
+    }
+
+    fun selectLiveChannelFromGuide(channel: MediaItemEntity) {
+        val state = uiState.value
+        if (isItemLocked(channel, state)) {
+            promptPinFor(
+                title = "PIN Required to Play",
+                subtitle = "Unlock parental controls to play \"${channel.title}\".",
+                action = PinAction.PlayMedia(channel, forceExternal = false, startFromBeginning = false)
+            )
+            return
+        }
+        resolveAndPlayBuiltIn(channel)
+    }
+
+    fun toggleLastLiveChannel(): MediaItemEntity? {
+        val state = uiState.value
+        val prev = state.previousLiveChannel ?: return null
+        if (isItemLocked(prev, state)) return null
+        resolveAndPlayBuiltIn(prev)
+        return prev
     }
 
     fun zapToChannelNumber(channelNumber: Int): MediaItemEntity? {
@@ -839,22 +963,6 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                     statusMessage = result.fold(
                         onSuccess = { count -> "Imported $count streams from local M3U file!" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to read M3U file." }
-                    )
-                )
-            }
-        }
-    }
-
-    fun loadStarterCatalog() {
-        viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true) }
-            val result = repository.loadStarterPlaylist()
-            localState.update {
-                it.copy(
-                    isImportingPlaylist = false,
-                    statusMessage = result.fold(
-                        onSuccess = { count -> "Loaded $count starter open HLS & VOD streams." },
-                        onFailure = { err -> err.localizedMessage ?: "Failed to load starter playlist." }
                     )
                 )
             }
@@ -1194,6 +1302,198 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch { repository.setProfileName(name) }
     }
 
+    // --- Favorite Channels, Category Groups Manager & Auto-Play Next Episode ---
+
+    fun toggleFavoriteChannel(item: MediaItemEntity) {
+        viewModelScope.launch {
+            val added = settingsStore.toggleFavoriteChannel(item.favoriteChannelKey())
+            localState.update {
+                it.copy(
+                    statusMessage = if (added) {
+                        "★ Added \"${item.title}\" to Favorite Channels"
+                    } else {
+                        "Removed \"${item.title}\" from Favorite Channels"
+                    }
+                )
+            }
+        }
+    }
+
+    fun openCategoryManager() {
+        localState.update { it.copy(showCategoryManager = true) }
+    }
+
+    fun closeCategoryManager() {
+        localState.update { it.copy(showCategoryManager = false) }
+    }
+
+    fun toggleCategoryHidden(category: String) {
+        viewModelScope.launch {
+            settingsStore.toggleHiddenCategory(category)
+            localState.update { state ->
+                if (state.selectedCategoryFilter == category) {
+                    state.copy(selectedCategoryFilter = null)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun showAllCategories(categories: List<String>) {
+        viewModelScope.launch {
+            if (categories.isEmpty()) {
+                settingsStore.updateHiddenCategories { emptySet() }
+            } else {
+                val removeSet = categories.toSet()
+                settingsStore.updateHiddenCategories { current -> current - removeSet }
+            }
+            localState.update { it.copy(statusMessage = "All category groups are now visible.") }
+        }
+    }
+
+    fun hideAllExceptPinnedCategories(allCategories: List<String>) {
+        val pinned = uiState.value.settings.pinnedCategories.toSet()
+        if (pinned.isEmpty()) {
+            localState.update { it.copy(statusMessage = "Pin at least one category first to keep it visible.") }
+            return
+        }
+        viewModelScope.launch {
+            val toHide = allCategories.filterNot { it in pinned }.toSet()
+            settingsStore.updateHiddenCategories { current -> current + toHide }
+            localState.update { state ->
+                val clearFilter = state.selectedCategoryFilter != null && state.selectedCategoryFilter in toHide
+                state.copy(
+                    selectedCategoryFilter = if (clearFilter) null else state.selectedCategoryFilter,
+                    statusMessage = "Showing only ${pinned.size} pinned category groups."
+                )
+            }
+        }
+    }
+
+    fun toggleCategoryPinned(category: String) {
+        viewModelScope.launch {
+            settingsStore.togglePinnedCategory(category)
+        }
+    }
+
+    fun movePinnedCategory(category: String, delta: Int) {
+        viewModelScope.launch {
+            settingsStore.movePinnedCategory(category, delta)
+        }
+    }
+
+    fun resetCategoryPreferences() {
+        viewModelScope.launch {
+            settingsStore.resetCategoryPreferences()
+            localState.update {
+                it.copy(
+                    selectedCategoryFilter = null,
+                    statusMessage = "Category visibility and pin order reset to default."
+                )
+            }
+        }
+    }
+
+    fun setAutoPlayNextEpisode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoPlayNextEpisode(enabled)
+            localState.update {
+                it.copy(
+                    statusMessage = if (enabled) {
+                        "Auto-Play Next Episode enabled."
+                    } else {
+                        "Auto-Play Next Episode turned off."
+                    }
+                )
+            }
+        }
+    }
+
+    // --- Auto-Refresh Sources & Settings Backup / Restore ---
+
+    fun setAutoRefreshIntervalHours(hours: Int) {
+        viewModelScope.launch {
+            repository.setAutoRefreshIntervalHours(hours)
+            val label = AutoRefreshPolicy.labelForHours(hours)
+            localState.update {
+                it.copy(
+                    statusMessage = if (hours <= 0) {
+                        "Automatic source refresh turned off."
+                    } else {
+                        "Auto-refresh sources set to $label."
+                    }
+                )
+            }
+        }
+    }
+
+    fun exportBackup(targetUri: Uri?) {
+        viewModelScope.launch {
+            localState.update { it.copy(isBackingUpOrRestoring = true, statusMessage = null) }
+            val result = repository.exportBackupToJson(targetUri)
+            localState.update { state ->
+                result.fold(
+                    onSuccess = { summary ->
+                        val msg = "Backup saved (${summary.playlistCount} sources, ${summary.favoriteCount} favorites, " +
+                            "${summary.pinnedGroupsCount} pinned groups) to ${summary.savedLocation}"
+                        state.copy(
+                            isBackingUpOrRestoring = false,
+                            lastBackupSummary = msg,
+                            statusMessage = msg
+                        )
+                    },
+                    onFailure = { err ->
+                        state.copy(
+                            isBackingUpOrRestoring = false,
+                            statusMessage = err.localizedMessage ?: "Failed to export backup."
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            localState.update { it.copy(isBackingUpOrRestoring = true, statusMessage = null) }
+            val result = repository.restoreBackupFromUri(uri)
+            result.fold(
+                onSuccess = { summary ->
+                    val syncNote = if (summary.newlyAddedPlaylistIds.isNotEmpty()) {
+                        " Syncing ${summary.newlyAddedPlaylistIds.size} restored source(s) in background…"
+                    } else {
+                        ""
+                    }
+                    val msg = "Restored ${summary.addedPlaylists} new source(s) " +
+                        "(${summary.existingPlaylists} existing), ${summary.restoredFavorites} favorites, " +
+                        "${summary.restoredPinnedGroups} pinned & ${summary.restoredHiddenGroups} hidden groups.$syncNote"
+                    localState.update {
+                        it.copy(
+                            isBackingUpOrRestoring = false,
+                            lastBackupSummary = msg,
+                            statusMessage = msg
+                        )
+                    }
+                    // Automatically sync newly restored portals/M3U sources in background
+                    summary.newlyAddedPlaylistIds.forEach { playlistId ->
+                        launch {
+                            runCatching { repository.refreshPlaylist(playlistId) }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    localState.update {
+                        it.copy(
+                            isBackingUpOrRestoring = false,
+                            statusMessage = err.localizedMessage ?: "Failed to restore backup file."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     private fun buildSeriesGroups(episodes: List<MediaItemEntity>): List<SeriesGroup> {
         return CatalogPriority.sortSeriesKannadaFirst(
             episodes
@@ -1228,6 +1528,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         val seriesByName: Map<String, SeriesGroup>,
         val watchlist: List<MediaItemEntity>,
         val continueWatching: List<MediaItemEntity>,
-        val groups: List<String>
+        val groups: List<String>,
+        val categoryCounts: Map<String, Int>
+    )
+
+    private data class CatalogWithSettings(
+        val catalog: CatalogSnapshot,
+        val settings: AppSettings,
+        val favoriteLiveChannels: List<MediaItemEntity>
     )
 }

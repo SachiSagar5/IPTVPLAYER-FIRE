@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -31,6 +32,11 @@ class SettingsDataStore(private val context: Context) {
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val PROFILES_JSON = stringPreferencesKey("profiles_json")
+        val FAVORITE_CHANNEL_KEYS = stringSetPreferencesKey("favorite_channel_keys")
+        val HIDDEN_CATEGORIES = stringSetPreferencesKey("hidden_categories")
+        val PINNED_CATEGORIES_JSON = stringPreferencesKey("pinned_categories_json")
+        val AUTO_PLAY_NEXT_EPISODE = booleanPreferencesKey("auto_play_next_episode")
+        val AUTO_REFRESH_INTERVAL_HOURS = intPreferencesKey("auto_refresh_interval_hours")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -49,7 +55,12 @@ class SettingsDataStore(private val context: Context) {
             preferredExternalPackage = prefs[Keys.PREFERRED_EXTERNAL_PACKAGE] ?: "",
             profileName = prefs[Keys.PROFILE_NAME] ?: resolvedActive.name,
             activeProfileId = resolvedActive.id,
-            profiles = profiles
+            profiles = profiles,
+            favoriteChannelKeys = prefs[Keys.FAVORITE_CHANNEL_KEYS] ?: emptySet(),
+            hiddenCategories = prefs[Keys.HIDDEN_CATEGORIES] ?: emptySet(),
+            pinnedCategories = parseStringList(prefs[Keys.PINNED_CATEGORIES_JSON]),
+            autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EPISODE] ?: true,
+            autoRefreshIntervalHours = prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] ?: 24
         )
     }
 
@@ -207,6 +218,135 @@ class SettingsDataStore(private val context: Context) {
             }
             if (parsed.isEmpty()) defaultUserProfiles() else parsed
         }.getOrElse { defaultUserProfiles() }
+    }
+
+    suspend fun toggleFavoriteChannel(channelKey: String): Boolean {
+        var added = false
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_CHANNEL_KEYS]?.toMutableSet() ?: mutableSetOf()
+            if (channelKey in current) {
+                current.remove(channelKey)
+                added = false
+            } else {
+                current.add(channelKey)
+                added = true
+            }
+            prefs[Keys.FAVORITE_CHANNEL_KEYS] = current
+        }
+        return added
+    }
+
+    suspend fun toggleHiddenCategory(category: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_CATEGORIES]?.toMutableSet() ?: mutableSetOf()
+            if (category in current) {
+                current.remove(category)
+            } else {
+                current.add(category)
+            }
+            prefs[Keys.HIDDEN_CATEGORIES] = current
+        }
+    }
+
+    suspend fun updateHiddenCategories(transform: (Set<String>) -> Set<String>) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_CATEGORIES] ?: emptySet()
+            prefs[Keys.HIDDEN_CATEGORIES] = transform(current)
+        }
+    }
+
+    suspend fun togglePinnedCategory(category: String) {
+        context.settingsDataStore.edit { prefs ->
+            val list = parseStringList(prefs[Keys.PINNED_CATEGORIES_JSON]).toMutableList()
+            if (category in list) {
+                list.remove(category)
+            } else {
+                list.add(category)
+                // Automatically unhide a category when user explicitly pins it
+                val hidden = prefs[Keys.HIDDEN_CATEGORIES]?.toMutableSet()
+                if (hidden != null && hidden.remove(category)) {
+                    prefs[Keys.HIDDEN_CATEGORIES] = hidden
+                }
+            }
+            prefs[Keys.PINNED_CATEGORIES_JSON] = serializeStringList(list)
+        }
+    }
+
+    suspend fun movePinnedCategory(category: String, delta: Int) {
+        context.settingsDataStore.edit { prefs ->
+            val list = parseStringList(prefs[Keys.PINNED_CATEGORIES_JSON]).toMutableList()
+            val idx = list.indexOf(category)
+            if (idx == -1) return@edit
+            val targetIdx = (idx + delta).coerceIn(0, list.lastIndex)
+            if (targetIdx != idx) {
+                list.removeAt(idx)
+                list.add(targetIdx, category)
+                prefs[Keys.PINNED_CATEGORIES_JSON] = serializeStringList(list)
+            }
+        }
+    }
+
+    suspend fun resetCategoryPreferences() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.HIDDEN_CATEGORIES] = emptySet()
+            prefs[Keys.PINNED_CATEGORIES_JSON] = "[]"
+        }
+    }
+
+    suspend fun setAutoPlayNextEpisode(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_PLAY_NEXT_EPISODE] = enabled
+        }
+    }
+
+    suspend fun setAutoRefreshIntervalHours(hours: Int) {
+        val safeHours = hours.coerceAtLeast(0)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] = safeHours
+        }
+    }
+
+    suspend fun restoreBackupSettings(
+        settings: AppSettings,
+        remappedFavoriteKeys: Set<String>
+    ) {
+        val safeProfiles = settings.profiles.ifEmpty { defaultUserProfiles() }
+        val activeProfile = safeProfiles.firstOrNull { it.id == settings.activeProfileId } ?: safeProfiles.first()
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PARENTAL_ENABLED] = settings.parentalEnabled
+            prefs[Keys.PARENTAL_PIN_HASH] = settings.parentalPinHash
+            prefs[Keys.KIDS_MODE_ENABLED] = settings.kidsModeEnabled
+            prefs[Keys.LOCKED_GROUPS] = settings.lockedGroups
+            prefs[Keys.PLAYER_MODE] = settings.playerMode.name
+            prefs[Keys.PREFERRED_EXTERNAL_PACKAGE] = settings.preferredExternalPackage
+            prefs[Keys.PROFILES_JSON] = serializeProfiles(safeProfiles)
+            prefs[Keys.ACTIVE_PROFILE_ID] = activeProfile.id
+            prefs[Keys.PROFILE_NAME] = settings.profileName.ifBlank { activeProfile.name }
+            prefs[Keys.FAVORITE_CHANNEL_KEYS] = remappedFavoriteKeys
+            prefs[Keys.HIDDEN_CATEGORIES] = settings.hiddenCategories
+            prefs[Keys.PINNED_CATEGORIES_JSON] = serializeStringList(settings.pinnedCategories)
+            prefs[Keys.AUTO_PLAY_NEXT_EPISODE] = settings.autoPlayNextEpisode
+            prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] = settings.autoRefreshIntervalHours.coerceAtLeast(0)
+        }
+    }
+
+    private fun parseStringList(rawJson: String?): List<String> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty() && v !in this) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeStringList(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return arr.toString()
     }
 
     private fun serializeProfiles(profiles: List<UserProfile>): String {

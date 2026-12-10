@@ -86,10 +86,13 @@ import com.example.data.model.MediaItemEntity
 import com.example.player.StreamPlayerEngine
 import com.example.player.VodSeekController
 import com.example.player.VodSeekState
+import com.example.ui.components.LiveMiniGuideDrawer
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.PlayerAudioSubtitlesOverlay
 import com.example.ui.components.PlayerTrackOption
+import com.example.ui.components.UpNextAutoPlayLogic
+import com.example.ui.components.UpNextEpisodeOverlay
 import com.example.ui.components.extractAudioTracks
 import com.example.ui.components.extractSubtitleTracks
 import com.example.ui.components.isConfirmKey
@@ -117,7 +120,20 @@ fun VideoPlayerScreen(
     onZapLiveChannel: (Int) -> MediaItemEntity?,
     onZapToChannelNumber: (Int) -> MediaItemEntity?,
     onSwitchEpisode: (Int) -> MediaItemEntity?,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    liveChannels: List<MediaItemEntity> = emptyList(),
+    favoriteChannelKeys: Set<String> = emptySet(),
+    pinnedCategories: List<String> = emptyList(),
+    hiddenCategories: Set<String> = emptySet(),
+    previousLiveChannel: MediaItemEntity? = null,
+    nextEpisode: MediaItemEntity? = null,
+    autoPlayNextEpisode: Boolean = true,
+    isInPipMode: Boolean = false,
+    isPipSupported: Boolean = false,
+    onSelectLiveChannel: (MediaItemEntity) -> Unit = {},
+    onToggleLastChannel: () -> MediaItemEntity? = { null },
+    onToggleFavoriteChannel: (MediaItemEntity) -> Unit = {},
+    onEnterPipMode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val rootFocusRequester = remember { FocusRequester() }
@@ -174,6 +190,13 @@ fun VideoPlayerScreen(
     var subtitleTracks by remember(item.id, item.streamUrl) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
     var showAudioSheet by remember { mutableStateOf(false) }
 
+    // Live TV Mini-Guide Drawer & Series Auto-Play Up-Next state
+    var showMiniGuide by remember { mutableStateOf(false) }
+    var playbackEnded by remember(item.id) { mutableStateOf(false) }
+    var upNextDismissed by remember(item.id) { mutableStateOf(false) }
+    var upNextCountdownSec by remember(item.id) { mutableIntStateOf(UpNextAutoPlayLogic.DEFAULT_COUNTDOWN_SECONDS) }
+    var upNextInitialSec by remember(item.id) { mutableIntStateOf(UpNextAutoPlayLogic.DEFAULT_COUNTDOWN_SECONDS) }
+
     val showToast: (String) -> Unit = { msg ->
         remoteToastText = msg
         remoteToastTick++
@@ -196,11 +219,25 @@ fun VideoPlayerScreen(
     }
 
     BackHandler {
-        if (showAudioSheet) {
+        when {
+            showMiniGuide -> {
+                showMiniGuide = false
+                hudInteractionTick++
+            }
+            showAudioSheet -> {
+                showAudioSheet = false
+                hudInteractionTick++
+            }
+            else -> exitAndSave()
+        }
+    }
+
+    // Automatically hide all HUD & drawer overlays whenever entering Picture-in-Picture mode
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            showHud = false
+            showMiniGuide = false
             showAudioSheet = false
-            hudInteractionTick++
-        } else {
-            exitAndSave()
         }
     }
 
@@ -285,6 +322,7 @@ fun VideoPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                playbackEnded = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
                     bufferingElapsedSec = 0
@@ -492,11 +530,19 @@ fun VideoPlayerScreen(
                 lastKnownPositionRef[0] = pos
             }
 
+            val nearSeriesEpisodeEnd = item.contentType == ContentType.SERIES &&
+                nextEpisode != null &&
+                autoPlayNextEpisode &&
+                !upNextDismissed &&
+                durationMs >= UpNextAutoPlayLogic.MIN_EPISODE_DURATION_MS &&
+                (durationMs - pos) in 1L..(UpNextAutoPlayLogic.TRIGGER_WINDOW_MS + 2_000L)
+
             val needsTimelineUi = showHud ||
                 showQuickSeekScrubBar ||
                 isBuffering ||
                 reconciled.isActiveScrub ||
-                reconciled.inFlightSeekTargetMs != null
+                reconciled.inFlightSeekTargetMs != null ||
+                nearSeriesEpisodeEnd
 
             if (needsTimelineUi) {
                 val displayPos = reconciled.displayedPositionMs(pos)
@@ -567,17 +613,50 @@ fun VideoPlayerScreen(
         seekEpoch++
     }
 
-    // Auto-hide HUD after 4.5s (paused while Audio sheet is open or user is scrubbing/focused on progress bar)
-    LaunchedEffect(showHud, hudInteractionTick, isPlaying, showAudioSheet, seekState.isActiveScrub, isScrubberFocused) {
+    // Auto-hide HUD after 4.5s (paused while Audio sheet / Mini-Guide is open or user is scrubbing/focused on progress bar)
+    LaunchedEffect(showHud, hudInteractionTick, isPlaying, showAudioSheet, showMiniGuide, seekState.isActiveScrub, isScrubberFocused) {
         if (!showHud && seekState.isDragging) {
             seekState = VodSeekController.onHudHidden(seekState, durationMs)
-        } else if (showHud && isPlaying && errorMessage == null && !showAudioSheet && !seekState.isActiveScrub && !isScrubberFocused) {
+        } else if (showHud && isPlaying && errorMessage == null && !showAudioSheet && !showMiniGuide && !seekState.isActiveScrub && !isScrubberFocused) {
             delay(4500L)
             showHud = false
         }
     }
 
     val isLive = item.contentType == ContentType.LIVE_TV || exoPlayer.isCurrentMediaItemLive
+    val isCurrentFavorite = isLive && item.favoriteChannelKey() in favoriteChannelKeys
+
+    val showUpNext = nextEpisode != null &&
+        errorMessage == null &&
+        !isInPipMode &&
+        !showAudioSheet &&
+        UpNextAutoPlayLogic.shouldShowUpNext(
+            isLive = isLive,
+            isSeries = item.contentType == ContentType.SERIES,
+            hasNextEpisode = true,
+            autoPlayEnabled = autoPlayNextEpisode,
+            isDismissed = upNextDismissed,
+            positionMs = currentPositionMs,
+            durationMs = durationMs,
+            playbackEnded = playbackEnded
+        )
+
+    LaunchedEffect(showUpNext, item.id, nextEpisode?.id) {
+        if (!showUpNext || nextEpisode == null) return@LaunchedEffect
+        val initial = UpNextAutoPlayLogic.computeInitialCountdownSec(
+            positionMs = currentPositionMs,
+            durationMs = durationMs,
+            playbackEnded = playbackEnded
+        )
+        upNextInitialSec = initial
+        upNextCountdownSec = initial
+        while (upNextCountdownSec > 0) {
+            delay(1000L)
+            upNextCountdownSec -= 1
+        }
+        onSaveProgress(item.id, durationMs.coerceAtLeast(currentPositionMs), durationMs)
+        onSwitchEpisode(+1)
+    }
 
     // Netflix-style debounced progressive seek: updates preview instantly at 60fps and commits ONE seek after user pauses
     val performVodSeek: (Long) -> Unit = { deltaMs ->
@@ -610,8 +689,15 @@ fun VideoPlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     val code = keyEvent.nativeKeyEvent.keyCode
-                    // Let the Audio & Subtitles modal handle D-pad navigation cleanly when open
-                    if (showAudioSheet) {
+                    // Let the Live Mini-Guide Drawer handle D-pad navigation cleanly when open
+                    if (showMiniGuide) {
+                        if (code == KeyEvent.KEYCODE_GUIDE || code == KeyEvent.KEYCODE_MENU) {
+                            showMiniGuide = false
+                            true
+                        } else {
+                            false
+                        }
+                    } else if (showAudioSheet) {
                         if (code == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK || code == KeyEvent.KEYCODE_CAPTIONS) {
                             showAudioSheet = false
                             true
@@ -619,6 +705,18 @@ fun VideoPlayerScreen(
                             false
                         }
                     } else when {
+                        // Hardware TV Remote Last Channel toggle
+                        isLive && code == KeyEvent.KEYCODE_LAST_CHANNEL -> {
+                            val swapped = onToggleLastChannel()
+                            if (swapped != null) {
+                                consecutiveLiveErrorSkips = 0
+                                showChannelZapBanner = true
+                                showToast("Last Channel: ${swapped.title}")
+                            } else {
+                                showToast("No previous channel yet")
+                            }
+                            true
+                        }
                         // Hardware TV Remote Audio Track / Captions button
                         code == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK || code == KeyEvent.KEYCODE_CAPTIONS -> {
                             showHud = true
@@ -687,7 +785,7 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Rewind 10s (debounced & hold-throttled Netflix-style seek on VOD)
+                        // Rewind 10s (VOD) or open Live TV Mini-Guide Drawer (DPAD_LEFT when HUD hidden on Live TV)
                         code == KeyEvent.KEYCODE_MEDIA_REWIND ||
                             (code == KeyEvent.KEYCODE_DPAD_LEFT && (!showHud || isScrubberFocused)) -> {
                             if (!isLive) {
@@ -702,6 +800,8 @@ fun VideoPlayerScreen(
                                     }
                                     performVodSeek(-stepMs)
                                 }
+                            } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && !showHud && liveChannels.isNotEmpty()) {
+                                showMiniGuide = true
                             } else {
                                 showHud = true
                                 hudInteractionTick++
@@ -754,10 +854,19 @@ fun VideoPlayerScreen(
                             true
                         }
 
-                        // Info / Menu / Guide -> Toggle HUD
-                        code == KeyEvent.KEYCODE_INFO ||
-                            code == KeyEvent.KEYCODE_MENU ||
-                            code == KeyEvent.KEYCODE_GUIDE -> {
+                        // Guide / Menu on Live TV opens Mini-Guide Drawer; Info toggles HUD
+                        code == KeyEvent.KEYCODE_GUIDE || code == KeyEvent.KEYCODE_MENU -> {
+                            if (isLive && liveChannels.isNotEmpty()) {
+                                showHud = false
+                                showMiniGuide = !showMiniGuide
+                            } else {
+                                showHud = !showHud
+                                hudInteractionTick++
+                            }
+                            true
+                        }
+
+                        code == KeyEvent.KEYCODE_INFO -> {
                             showHud = !showHud
                             hudInteractionTick++
                             true
@@ -835,7 +944,7 @@ fun VideoPlayerScreen(
         )
 
         // Buffering Indicator with live buffer progress & anti-stall feedback
-        if (isBuffering && errorMessage == null) {
+        if (isBuffering && errorMessage == null && !isInPipMode) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1002,7 +1111,7 @@ fun VideoPlayerScreen(
 
         // Floating Channel Zap OSD Banner (appears smoothly when zapping channels via CH+/- or DPAD Up/Down)
         AnimatedVisibility(
-            visible = showChannelZapBanner && !showHud && isLive,
+            visible = showChannelZapBanner && !showHud && !showMiniGuide && !isInPipMode && isLive,
             enter = slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(tween(260, easing = NetflixSmoothMotion.CinemaEasing)),
             exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(tween(220)),
             modifier = Modifier
@@ -1051,7 +1160,7 @@ fun VideoPlayerScreen(
                             }
                         }
                         Text(
-                            text = "${item.groupTitle} · ▲/▼ Zap Channels",
+                            text = "${item.groupTitle} · ◀ Channels · ▲/▼ Zap",
                             style = MaterialTheme.typography.bodySmall,
                             color = SilverText
                         )
@@ -1094,7 +1203,7 @@ fun VideoPlayerScreen(
 
         // Floating Remote Feedback Toast Pill
         AnimatedVisibility(
-            visible = remoteToastText != null,
+            visible = remoteToastText != null && !isInPipMode,
             enter = fadeIn(tween(160)) + slideInVertically(initialOffsetY = { -it / 2 }),
             exit = fadeOut(tween(220)),
             modifier = Modifier
@@ -1205,7 +1314,7 @@ fun VideoPlayerScreen(
 
         // Netflix-Exact Custom Player HUD Overlay with silky slide + fade transitions
         AnimatedVisibility(
-            visible = showHud,
+            visible = showHud && !isInPipMode && !showMiniGuide,
             enter = fadeIn(tween(240, easing = NetflixSmoothMotion.CinemaEasing)),
             exit = fadeOut(tween(220, easing = NetflixSmoothMotion.CinemaEasing)),
             modifier = Modifier.fillMaxSize()
@@ -1288,6 +1397,119 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    // Live TV Quick Actions: Channels Mini-Guide, Last Channel Toggle, Favorite Star
+                    if (isLive) {
+                        if (liveChannels.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .netflixTvFocusable(
+                                        shape = RoundedCornerShape(6.dp),
+                                        focusedScale = 1.08f,
+                                        unfocusedBorderColor = NetflixCrimson,
+                                        onClick = {
+                                            showHud = false
+                                            showMiniGuide = true
+                                        }
+                                    )
+                                    .background(NetflixCrimson.copy(alpha = 0.28f))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("player_channels_guide_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = StreamFlixIcons.ListAlt,
+                                        contentDescription = "Open live channels guide",
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Channels",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PureWhite
+                                    )
+                                }
+                            }
+                        }
+
+                        if (previousLiveChannel != null) {
+                            Box(
+                                modifier = Modifier
+                                    .netflixTvFocusable(
+                                        shape = RoundedCornerShape(6.dp),
+                                        focusedScale = 1.08f,
+                                        onClick = {
+                                            val swapped = onToggleLastChannel()
+                                            if (swapped != null) {
+                                                consecutiveLiveErrorSkips = 0
+                                                showToast("Last Ch: ${swapped.title}")
+                                            }
+                                            hudInteractionTick++
+                                        }
+                                    )
+                                    .background(ObsidianBlack.copy(alpha = 0.65f))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("player_last_channel_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = StreamFlixIcons.History,
+                                        contentDescription = "Switch to last channel",
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Last Ch",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PureWhite
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .netflixTvFocusable(
+                                    shape = RoundedCornerShape(6.dp),
+                                    focusedScale = 1.08f,
+                                    unfocusedBorderColor = if (isCurrentFavorite) Color(0xFFFFD54F) else SubtleBorder,
+                                    onClick = {
+                                        onToggleFavoriteChannel(item)
+                                        showToast(if (isCurrentFavorite) "Removed from Favorites" else "★ Added to Favorite Channels")
+                                        hudInteractionTick++
+                                    }
+                                )
+                                .background(
+                                    if (isCurrentFavorite) Color(0xFFFFD54F).copy(alpha = 0.22f)
+                                    else ObsidianBlack.copy(alpha = 0.65f)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("player_favorite_channel_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCurrentFavorite) StreamFlixIcons.Star else StreamFlixIcons.StarOutline,
+                                    contentDescription = if (isCurrentFavorite) "Remove favorite channel" else "Favorite channel",
+                                    tint = if (isCurrentFavorite) Color(0xFFFFD54F) else PureWhite,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isCurrentFavorite) "Fav" else "Star",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCurrentFavorite) Color(0xFFFFD54F) else PureWhite
+                                )
+                            }
+                        }
                     }
 
                     // Multi-Audio & Subtitles Track Picker Button
@@ -1392,6 +1614,41 @@ fun VideoPlayerScreen(
                                 )
                                 Text(
                                     text = "${speeds[speedIndex]}x",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PureWhite
+                                )
+                            }
+                        }
+                    }
+
+                    // Picture-in-Picture Button (Android 8.0+ when supported)
+                    if (isPipSupported) {
+                        Box(
+                            modifier = Modifier
+                                .netflixTvFocusable(
+                                    shape = RoundedCornerShape(6.dp),
+                                    focusedScale = 1.08f,
+                                    onClick = {
+                                        showHud = false
+                                        onEnterPipMode()
+                                    }
+                                )
+                                .background(ObsidianBlack.copy(alpha = 0.65f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("player_pip_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.PictureInPicture,
+                                    contentDescription = "Enter Picture in Picture",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "PiP",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = PureWhite
                                 )
@@ -1651,7 +1908,7 @@ fun VideoPlayerScreen(
                                         .background(LivePulseRed)
                                 )
                                 Text(
-                                    text = "LIVE BROADCAST · CH▲/▼ OR 0-9 TO ZAP",
+                                    text = "LIVE BROADCAST · ◀ CHANNELS · CH▲/▼ OR 0-9 TO ZAP",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = PureWhite
                                 )
@@ -1817,7 +2074,7 @@ fun VideoPlayerScreen(
 
         // Netflix-Style Multi-Audio & Subtitles Picker Overlay
         AnimatedVisibility(
-            visible = showAudioSheet,
+            visible = showAudioSheet && !isInPipMode,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(150)),
             modifier = Modifier.fillMaxSize()
@@ -1844,6 +2101,58 @@ fun VideoPlayerScreen(
                     hudInteractionTick++
                 }
             )
+        }
+
+        // Translucent Glass Live TV Mini-Guide Drawer (overlaid on left while video continues playing)
+        AnimatedVisibility(
+            visible = showMiniGuide && isLive && !isInPipMode,
+            enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(tween(200)),
+            exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            LiveMiniGuideDrawer(
+                channels = liveChannels,
+                currentChannelId = item.id,
+                favoriteChannelKeys = favoriteChannelKeys,
+                pinnedCategories = pinnedCategories,
+                hiddenCategories = hiddenCategories,
+                onSelectChannel = { selectedChannel ->
+                    consecutiveLiveErrorSkips = 0
+                    onSelectLiveChannel(selectedChannel)
+                },
+                onToggleFavorite = onToggleFavoriteChannel,
+                onDismiss = {
+                    showMiniGuide = false
+                    hudInteractionTick++
+                }
+            )
+        }
+
+        // Netflix-Style Auto-Play "Up Next" Episode Countdown Overlay
+        AnimatedVisibility(
+            visible = showUpNext && nextEpisode != null,
+            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(240)),
+            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(200)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 24.dp, bottom = if (showHud) 120.dp else 28.dp)
+        ) {
+            nextEpisode?.let { upcoming ->
+                UpNextEpisodeOverlay(
+                    nextEpisode = upcoming,
+                    countdownSec = upNextCountdownSec,
+                    initialCountdownSec = upNextInitialSec,
+                    onPlayNow = {
+                        onSaveProgress(item.id, durationMs.coerceAtLeast(currentPositionMs), durationMs)
+                        onSwitchEpisode(+1)
+                    },
+                    onCancel = {
+                        upNextDismissed = true
+                        showToast("Auto-play canceled")
+                    }
+                )
+            }
         }
     }
 }
