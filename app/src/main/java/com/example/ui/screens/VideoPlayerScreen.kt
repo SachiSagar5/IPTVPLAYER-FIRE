@@ -144,7 +144,8 @@ fun VideoPlayerScreen(
     var showChannelZapBanner by remember { mutableStateOf(item.contentType == ContentType.LIVE_TV) }
 
     var currentPositionMs by remember(item.id) { mutableLongStateOf(item.lastPositionMs) }
-    var lastKnownPositionMs by remember(item.id) { mutableLongStateOf(item.lastPositionMs) }
+    // Non-Compose mutable refs so background tracking and key throttling never trigger full-screen recompositions
+    val lastKnownPositionRef = remember(item.id) { longArrayOf(item.lastPositionMs) }
     var durationMs by remember(item.id) { mutableLongStateOf(item.durationMs) }
     var bufferedPositionMs by remember(item.id) { mutableLongStateOf(0L) }
     var bufferedPercent by remember(item.id) { mutableIntStateOf(0) }
@@ -152,8 +153,8 @@ fun VideoPlayerScreen(
     var liveEdgeReconnectDone by remember(item.id, item.streamUrl) { mutableStateOf(false) }
     var isCurrentItemSeekable by remember(item.id, item.streamUrl) { mutableStateOf(true) }
     var seekState by remember(item.id) { mutableStateOf(VodSeekState()) }
-    var lastSeekFromSlider by remember(item.id) { mutableStateOf(false) }
-    var lastSeekKeyEventMs by remember(item.id) { mutableLongStateOf(0L) }
+    val lastSeekFromSliderRef = remember(item.id) { booleanArrayOf(false) }
+    val lastSeekKeyEventRef = remember(item.id) { longArrayOf(0L) }
     var seekEpoch by remember(item.id) { mutableIntStateOf(0) }
 
     val resizeModes = remember {
@@ -183,7 +184,7 @@ fun VideoPlayerScreen(
             context = context,
             item = item,
             retryAttempt = retryAttempt,
-            startPositionMs = lastKnownPositionMs
+            startPositionMs = lastKnownPositionRef[0]
         )
     }
 
@@ -213,9 +214,13 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Request focus for TV remote capture immediately
+    // Request focus for TV remote capture immediately & snap timeline when HUD opens
     LaunchedEffect(showHud) {
         if (showHud) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            currentPositionMs = seekState.displayedPositionMs(pos)
+            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            bufferedPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
             runCatching { playPauseFocusRequester.requestFocus() }
         } else {
             runCatching { rootFocusRequester.requestFocus() }
@@ -314,7 +319,7 @@ fun VideoPlayerScreen(
                 if (StreamPlayerEngine.shouldAutoRetryError(error, httpCode)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
-                        lastKnownPositionMs = pos
+                        lastKnownPositionRef[0] = pos
                     }
                     // Expired temporary link (401/410) -> refresh Stalker token immediately without wasting retries
                     if ((httpCode == 401 || httpCode == 410) && item.isStalkerDynamicLink && !hasRefreshedToken) {
@@ -378,7 +383,7 @@ fun VideoPlayerScreen(
             val pos = seekState.displayedPositionMs(exoPlayer.currentPosition).coerceAtLeast(0L)
             val dur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs.coerceAtLeast(0L)
             if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
-                lastKnownPositionMs = pos
+                lastKnownPositionRef[0] = pos
             }
             onSaveProgress(item.id, pos, dur)
             exoPlayer.removeListener(listener)
@@ -418,7 +423,7 @@ fun VideoPlayerScreen(
 
             if (stalledSec >= timeoutSec) {
                 if (item.contentType != ContentType.LIVE_TV && nowPos > 1000L) {
-                    lastKnownPositionMs = nowPos
+                    lastKnownPositionRef[0] = nowPos
                 }
                 when {
                     retryAttempt < 2 -> {
@@ -461,16 +466,16 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Periodic progress, buffer health polling & gentle 30-second autosave (never overwrites during active/in-flight seeks)
+    // Periodic progress, buffer health polling & gentle 30-second autosave.
+    // Skips Compose UI state writes completely when HUD/scrubber/buffering are hidden so
+    // full-screen movie playback has ZERO background recompositions per second.
     LaunchedEffect(exoPlayer) {
-        var ticks = 0
+        var elapsedMs = 0L
         while (true) {
             val nowMs = android.os.SystemClock.uptimeMillis()
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val d = exoPlayer.duration
-            if (d > 0L) durationMs = d
-            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-            bufferedPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100)
+            if (d > 0L && d != durationMs) durationMs = d
 
             val reconciled = VodSeekController.onPlayerPositionPolled(
                 state = seekState,
@@ -483,24 +488,40 @@ fun VideoPlayerScreen(
                 seekState = reconciled
             }
 
-            val displayPos = reconciled.displayedPositionMs(pos)
-            currentPositionMs = displayPos
             if (!reconciled.isActiveScrub && reconciled.inFlightSeekTargetMs == null && item.contentType != ContentType.LIVE_TV && pos > 1000L) {
-                lastKnownPositionMs = pos
+                lastKnownPositionRef[0] = pos
             }
 
-            ticks++
-            if (ticks % 60 == 0 &&
-                exoPlayer.isPlaying &&
-                !isBuffering &&
-                !reconciled.isActiveScrub &&
-                reconciled.inFlightSeekTargetMs == null &&
-                item.contentType != ContentType.LIVE_TV &&
-                pos > 1000L
-            ) {
-                onSaveProgress(item.id, pos, durationMs)
+            val needsTimelineUi = showHud ||
+                showQuickSeekScrubBar ||
+                isBuffering ||
+                reconciled.isActiveScrub ||
+                reconciled.inFlightSeekTargetMs != null
+
+            if (needsTimelineUi) {
+                val displayPos = reconciled.displayedPositionMs(pos)
+                if (currentPositionMs != displayPos) currentPositionMs = displayPos
+                val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                if (bufferedPositionMs != bufPos) bufferedPositionMs = bufPos
+                val bufPct = exoPlayer.bufferedPercentage.coerceIn(0, 100)
+                if (bufferedPercent != bufPct) bufferedPercent = bufPct
             }
-            delay(500L)
+
+            val pollIntervalMs = if (needsTimelineUi) 500L else 1_000L
+            elapsedMs += pollIntervalMs
+            if (elapsedMs >= 30_000L) {
+                elapsedMs = 0L
+                if (exoPlayer.isPlaying &&
+                    !isBuffering &&
+                    !reconciled.isActiveScrub &&
+                    reconciled.inFlightSeekTargetMs == null &&
+                    item.contentType != ContentType.LIVE_TV &&
+                    pos > 1000L
+                ) {
+                    onSaveProgress(item.id, pos, durationMs)
+                }
+            }
+            delay(pollIntervalMs)
         }
     }
 
@@ -513,7 +534,7 @@ fun VideoPlayerScreen(
             targetMs = target,
             exoPositionMs = exoPos,
             exoBufferedPositionMs = exoBuf,
-            fromSliderRelease = lastSeekFromSlider
+            fromSliderRelease = lastSeekFromSliderRef[0]
         )
         delay(debounceMs)
 
@@ -540,7 +561,7 @@ fun VideoPlayerScreen(
         )
         currentPositionMs = clamped
         if (clamped > 1000L) {
-            lastKnownPositionMs = clamped
+            lastKnownPositionRef[0] = clamped
         }
         exoPlayer.seekTo(clamped)
         seekEpoch++
@@ -568,7 +589,7 @@ fun VideoPlayerScreen(
             seekFeedbackTick++
 
             val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
-            lastSeekFromSlider = false
+            lastSeekFromSliderRef[0] = false
             val next = VodSeekController.onRelativeSeekStep(
                 state = seekState,
                 deltaMs = deltaMs,
@@ -672,8 +693,8 @@ fun VideoPlayerScreen(
                             if (!isLive) {
                                 val repeat = keyEvent.nativeKeyEvent.repeatCount
                                 val nowMs = android.os.SystemClock.uptimeMillis()
-                                if (repeat == 0 || nowMs - lastSeekKeyEventMs >= 85L) {
-                                    lastSeekKeyEventMs = nowMs
+                                if (repeat == 0 || nowMs - lastSeekKeyEventRef[0] >= 120L) {
+                                    lastSeekKeyEventRef[0] = nowMs
                                     val stepMs = when {
                                         repeat >= 12 -> 30_000L
                                         repeat >= 5 -> 15_000L
@@ -694,8 +715,8 @@ fun VideoPlayerScreen(
                             if (!isLive) {
                                 val repeat = keyEvent.nativeKeyEvent.repeatCount
                                 val nowMs = android.os.SystemClock.uptimeMillis()
-                                if (repeat == 0 || nowMs - lastSeekKeyEventMs >= 85L) {
-                                    lastSeekKeyEventMs = nowMs
+                                if (repeat == 0 || nowMs - lastSeekKeyEventRef[0] >= 120L) {
+                                    lastSeekKeyEventRef[0] = nowMs
                                     val stepMs = when {
                                         repeat >= 12 -> 30_000L
                                         repeat >= 5 -> 15_000L
@@ -807,29 +828,10 @@ fun VideoPlayerScreen(
             }
             .testTag("video_player_root")
     ) {
-        // ExoPlayer Video Surface
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    keepScreenOn = true
-                    resizeMode = resizeModes[resizeModeIndex].first
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-                val desiredResize = resizeModes[resizeModeIndex].first
-                if (view.resizeMode != desiredResize) {
-                    view.resizeMode = desiredResize
-                }
-            },
-            onRelease = { view ->
-                view.player = null
-            },
-            modifier = Modifier.fillMaxSize()
+        // Isolated ExoPlayer Video Surface (skips recomposition whenever HUD/scrubber updates)
+        VideoPlayerSurface(
+            player = exoPlayer,
+            resizeMode = resizeModes[resizeModeIndex].first
         )
 
         // Buffering Indicator with live buffer progress & anti-stall feedback
@@ -1755,7 +1757,7 @@ fun VideoPlayerScreen(
                                 Slider(
                                     value = sliderValue,
                                     onValueChange = { fraction ->
-                                        lastSeekFromSlider = true
+                                        lastSeekFromSliderRef[0] = true
                                         val next = VodSeekController.onSliderDrag(
                                             state = seekState,
                                             fraction = fraction,
@@ -1766,7 +1768,7 @@ fun VideoPlayerScreen(
                                         currentPositionMs = next.dragPreviewMs
                                     },
                                     onValueChangeFinished = {
-                                        lastSeekFromSlider = true
+                                        lastSeekFromSliderRef[0] = true
                                         val next = VodSeekController.onSliderDragFinished(
                                             state = seekState,
                                             durationMs = durationMs
@@ -1844,6 +1846,37 @@ fun VideoPlayerScreen(
             )
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoPlayerSurface(
+    player: Player,
+    resizeMode: Int
+) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = false
+                keepScreenOn = true
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                this.resizeMode = resizeMode
+            }
+        },
+        update = { view ->
+            if (view.player !== player) {
+                view.player = player
+            }
+            if (view.resizeMode != resizeMode) {
+                view.resizeMode = resizeMode
+            }
+        },
+        onRelease = { view ->
+            view.player = null
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 }
 
 private fun formatDuration(ms: Long): String {

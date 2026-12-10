@@ -31,6 +31,7 @@ import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.network.AppHttpClient
 import com.example.data.stalker.StalkerPortalClient
+import okhttp3.Protocol
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -63,23 +64,23 @@ object StreamPlayerEngine {
 
     fun bufferConfigFor(contentType: ContentType): StreamBufferConfig = when (contentType) {
         ContentType.LIVE_TV -> StreamBufferConfig(
-            minBufferMs = 15_000,
-            maxBufferMs = 35_000,
+            minBufferMs = 10_000,
+            maxBufferMs = 25_000,
             bufferForPlaybackMs = 500,
             bufferForPlaybackAfterRebufferMs = 1_500,
-            backBufferMs = 4_000,
-            targetBufferBytes = 20 * 1024 * 1024,
+            backBufferMs = 3_000,
+            targetBufferBytes = 10 * 1024 * 1024,
             stallWatchdogTimeoutMs = 8_000L
         )
 
         ContentType.MOVIE,
         ContentType.SERIES -> StreamBufferConfig(
-            minBufferMs = 20_000,
-            maxBufferMs = 45_000,
-            bufferForPlaybackMs = 1_200,
+            minBufferMs = 8_000,
+            maxBufferMs = 20_000,
+            bufferForPlaybackMs = 1_000,
             bufferForPlaybackAfterRebufferMs = 1_500,
-            backBufferMs = 15_000,
-            targetBufferBytes = 24 * 1024 * 1024,
+            backBufferMs = 4_000,
+            targetBufferBytes = 12 * 1024 * 1024,
             stallWatchdogTimeoutMs = 15_000L
         )
     }
@@ -244,6 +245,8 @@ object StreamPlayerEngine {
         val initialHost = runCatching { Uri.parse(item.streamUrl).host.orEmpty() }.getOrDefault("")
 
         val okHttpClient = AppHttpClient.shared.newBuilder()
+            // HTTP/1.1 prevents HTTP/2 RST_STREAM flow-control stalls when canceling Range reads during VOD fast-forward
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(if (isLive) 6L else 12L, TimeUnit.SECONDS)
             .readTimeout(if (isLive) 10L else 15L, TimeUnit.SECONDS)
             .writeTimeout(if (isLive) 8L else 15L, TimeUnit.SECONDS)
@@ -270,22 +273,14 @@ object StreamPlayerEngine {
 
         // IPTV MPEG-TS & VOD Extractor tuning:
         // - FLAG_ALLOW_NON_IDR_KEYFRAMES prevents infinite buffering spinner on live H.264/HEVC TS streams
-        // - For Live TV, probe TsExtractor FIRST and avoid 2x timestamp scan + CBR seeking overhead
-        //   so extensionless Stalker live URLs (/play/live.php?..., /live/u/p/7470) open immediately.
+        // - Avoid CBR linear-scan seeking and 2x timestamp search overhead on VOD MKV/MP4/TS so seeking
+        //   never stalls the HTTP socket or pegs the CPU on Android TV / Fire TV boxes.
         val baseExtractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                     DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
-            .setTsExtractorTimestampSearchBytes(
-                if (isLive) TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES
-                else TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 2
-            )
-            .apply {
-                if (!isLive) {
-                    setConstantBitrateSeekingEnabled(true)
-                }
-            }
+            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES)
 
         val extractorsFactory: ExtractorsFactory = if (isLive) {
             object : ExtractorsFactory {
@@ -307,6 +302,9 @@ object StreamPlayerEngine {
         val defaultMediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(errorPolicy)
 
+        // Enforce targetBufferBytes as a HARD RAM cap (prioritizeTimeOverSizeThresholds = false)
+        // so high-bitrate 1080p/4K MKV movies never allocate 150-225 MB of buffer memory and freeze
+        // low-RAM TV boxes or emulators during playback and fast-forward.
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
             .setBufferDurationsMs(
@@ -317,14 +315,13 @@ object StreamPlayerEngine {
             )
             .setTargetBufferBytes(bufferConfig.targetBufferBytes)
             .setBackBuffer(bufferConfig.backBufferMs, /* retainBackBufferFromKeyframe = */ false)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        // Enable asynchronous MediaCodec queueing + decoder fallback so Fire TV / Android TV boxes
-        // never hang inside MediaCodec.flush() when scrubbing or forwarding the progress bar.
+        // Use Media3's vetted per-SoC codec configuration with automatic software fallback instead of
+        // forcing async queueing on TV/emulator codecs that stall or drop frames during flush/seek.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-            .forceEnableMediaCodecAsynchronousQueueing()
 
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
@@ -355,10 +352,10 @@ object StreamPlayerEngine {
             .setDetachSurfaceTimeoutMs(500L)
             .build()
             .apply {
-                // Use CLOSEST_SYNC for Movies & Series so forward/backward seeks jump directly to the
-                // nearest keyframe instead of forcing the decoder to burn through hundreds of inter-frames
+                // Use PREVIOUS_SYNC for Movies & Series so forward/backward seeks jump to the
+                // preceding keyframe in ONE HTTP Range request without scanning forward past the target.
                 if (!isLive) {
-                    setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    setSeekParameters(SeekParameters.PREVIOUS_SYNC)
                 }
 
                 val mediaItem = buildMediaItem(item)
@@ -400,7 +397,7 @@ object StreamPlayerEngine {
                     val code = exception.responseCode
                     // Fail fast on auth/not-found/edge-gateway errors so profile switch / Stalker token refresh runs immediately
                     if (code == 401 || code == 403 || code == 404 || code == 410 ||
-                        (isLive && (code == 502 || code == 503 || code == 504))
+                        (isLive && (code == 502 || code == 503 || code == 504 || code == 511 || code == 520))
                     ) {
                         return C.TIME_UNSET
                     }

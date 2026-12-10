@@ -337,17 +337,18 @@ class ExampleUnitTest {
         val movieCfg = StreamPlayerEngine.bufferConfigFor(ContentType.MOVIE)
         val seriesCfg = StreamPlayerEngine.bufferConfigFor(ContentType.SERIES)
 
-        // Fast-zap Live TV buffer (500ms first-frame + 15-35s jitter cushion) and bounded VOD seek buffer
-        assertTrue(liveCfg.minBufferMs >= 15_000)
-        assertTrue(liveCfg.maxBufferMs >= 35_000)
+        // Fast-zap Live TV buffer (500ms first-frame + 10-25s cushion) and memory-safe bounded VOD seek buffer
+        assertTrue(liveCfg.minBufferMs >= 10_000)
+        assertTrue(liveCfg.maxBufferMs >= 25_000)
         assertTrue(liveCfg.bufferForPlaybackMs <= 600)
-        assertTrue(liveCfg.targetBufferBytes >= 16 * 1024 * 1024)
+        assertTrue(liveCfg.targetBufferBytes in (8 * 1024 * 1024)..(16 * 1024 * 1024))
         assertTrue(liveCfg.stallWatchdogTimeoutMs <= 10_000L)
-        assertTrue(movieCfg.minBufferMs >= 20_000)
-        assertTrue(movieCfg.maxBufferMs >= 45_000)
+        assertTrue(movieCfg.minBufferMs in 6_000..15_000)
+        assertTrue(movieCfg.maxBufferMs in 15_000..25_000)
+        assertTrue(movieCfg.bufferForPlaybackMs <= 1_200)
         assertTrue(movieCfg.bufferForPlaybackAfterRebufferMs <= 2_000)
-        assertTrue(movieCfg.backBufferMs >= 15_000)
-        assertTrue(movieCfg.targetBufferBytes <= 32 * 1024 * 1024)
+        assertTrue(movieCfg.backBufferMs in 3_000..8_000)
+        assertTrue(movieCfg.targetBufferBytes in (8 * 1024 * 1024)..(16 * 1024 * 1024))
         assertEquals(movieCfg, seriesCfg)
 
         // Safe VOD seek clamping prevents EOF stalls/hangs
@@ -740,6 +741,46 @@ class ExampleUnitTest {
         val m3uP0 = StreamPlayerEngine.resolveRequestProfile(m3uItem, retryAttempt = 0)
         assertEquals("CustomM3uAgent/2.0", m3uP0.userAgent)
         assertEquals("https://cdn.example.org/", m3uP0.headers["Referer"])
+    }
+
+    @Test
+    fun stalkerClient_normalizesPlayLivePhpCommandsRepairsEmptyStreamAndRecognizesBase64VodCmd() {
+        // 1. XUI.one play/live.php cmd must normalize to ffrt http://localhost/ch/<id> so create_link never wipes stream=
+        val xuiRawCmd =
+            "ffmpeg http://portal.example.one:80/play/live.php?mac=00:1A:79:00:00:01&stream=458499&extension=ts&play_token=ABC123"
+        assertEquals(
+            "ffrt http://localhost/ch/458499",
+            StalkerPortalClient.normalizeItvCreateLinkCmd(xuiRawCmd)
+        )
+        assertEquals(
+            "ffrt http://localhost/ch/483974",
+            StalkerPortalClient.normalizeItvCreateLinkCmd(xuiRawCmd, channelId = "483974")
+        )
+
+        // Already-normalized localhost/ch cmd or direct non-token URL remains untouched
+        assertEquals(
+            "ffrt http://localhost/ch/7470",
+            StalkerPortalClient.normalizeItvCreateLinkCmd("ffrt http://localhost/ch/7470")
+        )
+        assertEquals(
+            "http://cdn.example.com:8080/live/user/pass/7470.ts",
+            StalkerPortalClient.normalizeItvCreateLinkCmd("http://cdn.example.com:8080/live/user/pass/7470.ts")
+        )
+
+        // 2. Detect & repair empty `stream=` parameter if a portal ever drops it
+        val brokenUrl =
+            "http://portal.example.one:80/play/live.php?mac=00:1A:79:00:00:01&stream=&extension=ts&play_token=XYZ789&sn2="
+        val validUrl =
+            "http://portal.example.one:80/play/live.php?mac=00:1A:79:00:00:01&stream=458499&extension=ts&play_token=XYZ789&sn2="
+        assertTrue(StalkerPortalClient.hasEmptyStreamParam(brokenUrl))
+        assertFalse(StalkerPortalClient.hasEmptyStreamParam(validUrl))
+        assertEquals(validUrl, StalkerPortalClient.repairEmptyStreamParam(brokenUrl, "458499"))
+
+        // 3. Base64 JSON VOD cmd detection prevents XUI.one get_ordered_list?movie_id=... from clobbering the chosen movie
+        val base64VodCmd = "eyJ0eXBlIjoibW92aWUiLCJzdHJlYW1faWQiOiIyMjYwMTM0In0="
+        assertTrue(StalkerPortalClient.isBase64JsonCmd(base64VodCmd))
+        assertFalse(StalkerPortalClient.isBase64JsonCmd("/media/file_12345.mpg"))
+        assertFalse(StalkerPortalClient.isBase64JsonCmd("ffmpeg http://localhost/ch/123"))
     }
 }
 

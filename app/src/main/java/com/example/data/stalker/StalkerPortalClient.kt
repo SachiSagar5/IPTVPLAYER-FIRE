@@ -237,6 +237,43 @@ class StalkerPortalClient {
         private val STREAM_ID_MEDIA_FILE_REGEX = Regex("/media/file_(\\d+)", RegexOption.IGNORE_CASE)
         private val STREAM_ID_QUERY_REGEX = Regex("[?&](?:stream|ch|id)=(\\d+)", RegexOption.IGNORE_CASE)
         private val STREAM_ID_TAIL_REGEX = Regex("/(\\d+)(?:_[a-zA-Z0-9]*|\\.[a-zA-Z0-9]{2,4})?(?:[?#].*)?$")
+        private val EMPTY_STREAM_PARAM_REGEX = Regex("([?&]stream=)(?=&|$)", RegexOption.IGNORE_CASE)
+
+        fun hasEmptyStreamParam(url: String): Boolean = EMPTY_STREAM_PARAM_REGEX.containsMatchIn(url)
+
+        fun repairEmptyStreamParam(url: String, streamId: String): String {
+            val cleanId = streamId.trim()
+            if (cleanId.isEmpty() || !hasEmptyStreamParam(url)) return url
+            return EMPTY_STREAM_PARAM_REGEX.replaceFirst(url, "$1$cleanId")
+        }
+
+        /**
+         * XUI.one / Xtream-UI Stalker portals return `ffmpeg http://host/play/live.php?...&stream=12345&play_token=...`
+         * in `get_all_channels`, but reject that same `play/live.php` URL when passed back to `create_link`
+         * (returning `id: null` and `stream=` empty -> HTTP 520). Normalizing to `ffrt http://localhost/ch/<id>`
+         * makes `create_link` reliably return a valid `stream=<id>` URL with a fresh `play_token`.
+         */
+        fun normalizeItvCreateLinkCmd(rawCmd: String, channelId: String = ""): String {
+            val trimmed = rawCmd.trim()
+            val lower = trimmed.lowercase()
+            val cleanChannelId = channelId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            val resolvedId = cleanChannelId ?: extractStreamIdFromCmd(trimmed)
+
+            if (trimmed.isEmpty()) {
+                return if (!resolvedId.isNullOrBlank()) "ffrt http://localhost/ch/$resolvedId" else ""
+            }
+            if (lower.contains("play/live.php") || lower.contains("play_token=") || lower.contains("stream=")) {
+                if (!resolvedId.isNullOrBlank()) {
+                    return "ffrt http://localhost/ch/$resolvedId"
+                }
+            }
+            return trimmed
+        }
+
+        fun isBase64JsonCmd(rawCmd: String): Boolean {
+            val trimmed = rawCmd.trim()
+            return trimmed.length >= 16 && trimmed.startsWith("eyJ") && !trimmed.contains(' ')
+        }
 
         fun isLocalhostUrl(url: String): Boolean {
             val trimmed = url.trim()
@@ -902,11 +939,27 @@ class StalkerPortalClient {
         }
 
         var cmdToUse = item.stalkerCmd.trim()
+        val liveStreamId = if (targetType == "itv") {
+            item.stalkerMovieId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?: extractStreamIdFromCmd(cmdToUse.ifBlank { item.streamUrl })
+                ?: item.tvgId.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?: ""
+        } else {
+            ""
+        }
 
-        // For VOD movies / unexpanded series on Stalker portals, fetch the file entry cmd via movie_id if needed
+        if (targetType == "itv") {
+            cmdToUse = normalizeItvCreateLinkCmd(cmdToUse.ifBlank { item.streamUrl }, liveStreamId)
+        }
+
+        // For VOD movies / unexpanded series on classic Ministra portals, fetch the /media/file_ cmd via movie_id.
+        // Skip this lookup when cmdToUse is already a direct URL, /media/file_, or XUI.one base64 JSON (`eyJ...`),
+        // because XUI.one ignores `movie_id` in `get_ordered_list` and returns movie #0 for every title.
         if ((item.contentType == ContentType.MOVIE || item.contentType == ContentType.SERIES) &&
             item.stalkerMovieId.isNotBlank() &&
-            (!cmdToUse.startsWith("http", ignoreCase = true) && !cmdToUse.startsWith("/media/file_"))
+            !cmdToUse.startsWith("http", ignoreCase = true) &&
+            !cmdToUse.startsWith("/media/file_") &&
+            !isBase64JsonCmd(cmdToUse)
         ) {
             runCatching {
                 val fileUrl =
@@ -914,7 +967,11 @@ class StalkerPortalClient {
                 val fileJson = executeAuthedGet(fileUrl, session, useFastClient = useFastClient)
                 val firstFile = extractDataArray(fileJson).optJSONObject(0)
                 val fileCmd = firstFile?.optString("cmd")?.trim().orEmpty()
-                if (fileCmd.isNotBlank()) cmdToUse = fileCmd
+                val fileId = firstFile?.optString("id")?.trim().orEmpty()
+                val matchesTarget = fileId.isBlank() || fileId == item.stalkerMovieId || fileCmd.startsWith("/media/file_")
+                if (fileCmd.isNotBlank() && (cmdToUse.isBlank() || matchesTarget)) {
+                    cmdToUse = fileCmd
+                }
             }
         }
 
@@ -924,31 +981,59 @@ class StalkerPortalClient {
             ""
         }
 
-        val encodedCmd = urlEncode(cmdToUse)
-        val createLinkUrl = if (targetType == "itv") {
-            "${session.endpointUrl}?type=itv&action=create_link&cmd=$encodedCmd&series=&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0&JsHttpRequest=1-xml"
-        } else {
-            "${session.endpointUrl}?type=$targetType&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
+        fun requestCreateLink(type: String, cmd: String, forcedStorage: String): String {
+            val encoded = urlEncode(cmd)
+            val url = if (type == "itv") {
+                "${session.endpointUrl}?type=itv&action=create_link&cmd=$encoded&series=&forced_storage=$forcedStorage&disable_ad=0&download=0&force_ch_link_check=0&JsHttpRequest=1-xml"
+            } else {
+                "${session.endpointUrl}?type=$type&action=create_link&cmd=$encoded&series=${urlEncode(seriesParam)}&forced_storage=$forcedStorage&disable_ad=0&download=0&JsHttpRequest=1-xml"
+            }
+            val json = executeAuthedGet(url, session, useFastClient = useFastClient)
+            return cleanCmdUrl(extractCreateLinkCmd(json))
         }
 
-        val json = executeAuthedGet(createLinkUrl, session, useFastClient = useFastClient)
-        val resolvedCmd = extractCreateLinkCmd(json)
-        var cleaned = cleanCmdUrl(resolvedCmd)
+        var cleaned = requestCreateLink(
+            type = targetType,
+            cmd = cmdToUse,
+            forcedStorage = if (targetType == "itv") "0" else "undefined"
+        )
 
-        // Fallback 1: retry ITV with forced_storage=undefined if forced_storage=0 returned blank
-        if (cleaned.isBlank() && targetType == "itv") {
-            val altItvUrl =
-                "${session.endpointUrl}?type=itv&action=create_link&cmd=$encodedCmd&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
-            val altJson = executeAuthedGet(altItvUrl, session, useFastClient = useFastClient)
-            cleaned = cleanCmdUrl(extractCreateLinkCmd(altJson))
+        // Fallback 1: for Live TV, if portal returned blank or wiped `stream=` to empty,
+        // retry with `ffrt http://localhost/ch/<id>`, `ffmpeg http://localhost/ch/<id>`, and raw original cmd
+        if (targetType == "itv" && (cleaned.isBlank() || hasEmptyStreamParam(cleaned))) {
+            val fallbackCmds = linkedSetOf<String>()
+            if (liveStreamId.isNotBlank()) {
+                fallbackCmds.add("ffrt http://localhost/ch/$liveStreamId")
+                fallbackCmds.add("ffmpeg http://localhost/ch/$liveStreamId")
+            }
+            val rawOriginal = item.stalkerCmd.trim()
+            if (rawOriginal.isNotBlank() && rawOriginal != cmdToUse) {
+                fallbackCmds.add(rawOriginal)
+            }
+            for (candidateCmd in fallbackCmds) {
+                val attempt = runCatching { requestCreateLink("itv", candidateCmd, "0") }.getOrDefault("")
+                if (attempt.isNotBlank() && !hasEmptyStreamParam(attempt)) {
+                    cleaned = attempt
+                    break
+                }
+                if (cleaned.isBlank() && attempt.isNotBlank()) {
+                    cleaned = attempt
+                }
+            }
+            if (cleaned.isBlank() || hasEmptyStreamParam(cleaned)) {
+                val alt = runCatching { requestCreateLink("itv", cmdToUse, "undefined") }.getOrDefault("")
+                if (alt.isNotBlank() && (!hasEmptyStreamParam(alt) || cleaned.isBlank())) {
+                    cleaned = alt
+                }
+            }
+            if (hasEmptyStreamParam(cleaned) && liveStreamId.isNotBlank()) {
+                cleaned = repairEmptyStreamParam(cleaned, liveStreamId)
+            }
         }
 
         // Fallback 2: if series create_link under type=vod returned empty, try type=series
         if (cleaned.isBlank() && item.contentType == ContentType.SERIES) {
-            val altUrl =
-                "${session.endpointUrl}?type=series&action=create_link&cmd=$encodedCmd&series=${urlEncode(seriesParam)}&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml"
-            val altJson = executeAuthedGet(altUrl, session, useFastClient = useFastClient)
-            cleaned = cleanCmdUrl(extractCreateLinkCmd(altJson))
+            cleaned = runCatching { requestCreateLink("series", cmdToUse, "undefined") }.getOrDefault("")
         }
 
         if (cleaned.isBlank()) {
@@ -1065,6 +1150,7 @@ class StalkerPortalClient {
                     userAgent = MAG_PLAYER_USER_AGENT,
                     stalkerCmd = rawCmd,
                     stalkerType = "itv",
+                    stalkerMovieId = obj.optString("id").trim(),
                     stalkerSeriesParam = linkMarker,
                     extraHeaders = session.cookieHeader
                 )

@@ -43,11 +43,11 @@ object VodSeekController {
     const val SEEK_ARRIVAL_TOLERANCE_MS = 2_000L
 
     /** Coalesce window for slider release / taps so rapid consecutive taps merge into one seek. */
-    const val SLIDER_COMMIT_DEBOUNCE_MS = 90L
+    const val SLIDER_COMMIT_DEBOUNCE_MS = 150L
 
     /** Coalesce window for D-pad / +10s / +30s taps inside vs outside the in-memory buffer. */
-    const val IN_BUFFER_DEBOUNCE_MS = 120L
-    const val OUT_OF_BUFFER_DEBOUNCE_MS = 240L
+    const val IN_BUFFER_DEBOUNCE_MS = 160L
+    const val OUT_OF_BUFFER_DEBOUNCE_MS = 380L
 
     fun onSliderDrag(
         state: VodSeekState,
