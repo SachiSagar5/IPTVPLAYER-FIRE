@@ -7,9 +7,11 @@ import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,24 +49,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PlaylistSourceType
 import com.example.data.parser.CredentialAutoDetector
 import com.example.data.parser.DetectedCredentials
 import com.example.data.stalker.StalkerPortalClient
+import com.example.ui.components.InlineSourceProgressStrip
+import com.example.ui.components.MacPortalProgressCard
+import com.example.ui.components.SourceCardSkeleton
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.TvInputFieldModalRequest
 import com.example.ui.components.TvSelectableInputField
 import com.example.ui.components.TvTextInputModalDialog
 import com.example.ui.components.isConfirmKey
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonDeep
+import com.example.ui.theme.CrimsonGlow
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.HighCardSurface
 import com.example.ui.theme.KidsBlue
 import com.example.ui.theme.MatchGreen
@@ -280,17 +294,80 @@ fun PlaylistsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "sources_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "PLAYLISTS & STALKER PORTAL",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = PureWhite
-                )
-                Text(
-                    text = "Use Auto-Detect to paste raw credentials, expand M3U or MAC Portal manually, or scroll directly to your saved sources.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText
-                )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GlassSurface,
+                border = BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(CrimsonGlow.copy(alpha = 0.22f), Color.Transparent)
+                            )
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    Brush.verticalGradient(listOf(CrimsonBright, CrimsonDeep))
+                                )
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PLAYLISTS & STALKER PORTAL",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = PureWhite
+                            )
+                            Text(
+                                text = "Auto-detect credentials, add M3U or MAC portals, or manage active IPTV sources.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val stats = listOf(
+                            "${uiState.playlists.size} Sources" to NetflixCrimson,
+                            "${uiState.liveItems.size} Live TV" to KidsBlue,
+                            "${uiState.movieItems.size} Movies" to MatchGreen,
+                            "${uiState.seriesGroups.size} Series" to SilverText
+                        )
+                        items(stats) { (label, accent) ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = ElevatedCardSurface.copy(alpha = 0.88f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = PureWhite,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeSyncProgress = uiState.sourceSyncProgress
+        if (uiState.isImportingPlaylist && activeSyncProgress != null) {
+            item(key = "mac_portal_sync_progress") {
+                MacPortalProgressCard(progress = activeSyncProgress)
             }
         }
 
@@ -1052,144 +1129,210 @@ fun PlaylistsScreen(
             }
         }
 
-        if (uiState.playlists.isEmpty()) {
-            item(key = "saved_sources_empty") {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = ElevatedCardSurface,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+        if (!uiState.isCatalogLoaded) {
+            items(2, key = { "source_init_skel_$it" }) {
+                SourceCardSkeleton()
+            }
+        } else {
+            if (uiState.isImportingPlaylist && uiState.sourceSyncProgress?.refreshingPlaylistId == null) {
+                item(key = "source_connecting_skeleton") {
+                    SourceCardSkeleton()
+                }
+            }
+
+            if (uiState.playlists.isEmpty() && !uiState.isImportingPlaylist) {
+                item(key = "saved_sources_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ElevatedCardSurface,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "No IPTV sources added yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = PureWhite
-                        )
-                        Text(
-                            text = "Use Auto-Detect Credentials, Add M3U Playlist, or Add MAC / Stalker Portal above to connect your own source.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SilverText
-                        )
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "No IPTV sources added yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite
+                            )
+                            Text(
+                                text = "Use Auto-Detect Credentials, Add M3U Playlist, or Add MAC / Stalker Portal above to connect your own source.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
-            val isStalker = playlist.sourceType == PlaylistSourceType.STALKER_PORTAL
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ElevatedCardSurface,
-                border = BorderStroke(1.dp, if (playlist.isActive) SubtleBorder else CharcoalSurface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+            items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
+                val isStalker = playlist.sourceType == PlaylistSourceType.STALKER_PORTAL
+                val cardSyncProgress = uiState.sourceSyncProgress?.takeIf {
+                    uiState.isImportingPlaylist && it.refreshingPlaylistId == playlist.id
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ElevatedCardSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            cardSyncProgress != null -> NetflixCrimson.copy(alpha = 0.78f)
+                            playlist.isActive -> GlassBorder
+                            else -> SubtleBorder.copy(alpha = 0.5f)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = if (isStalker) StreamFlixIcons.Dns else StreamFlixIcons.PlaylistPlay,
-                        contentDescription = null,
-                        tint = if (playlist.isActive) NetflixCrimson else MutedText,
-                        modifier = Modifier.size(28.dp)
-                    )
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = playlist.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (isStalker) {
-                                buildString {
-                                    append("MAC ${playlist.macAddress}")
-                                    if (playlist.serialNumber.isNotBlank()) append(" · SN ${playlist.serialNumber}")
-                                    append(" · ${playlist.sourceUrl}")
-                                }
-                            } else {
-                                playlist.sourceUrl
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        ElevatedCardSurface,
+                                        CharcoalSurface
+                                    )
+                                )
+                            )
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val badgeAccent = when {
+                                !playlist.isActive -> MutedText
+                                isStalker -> KidsBlue
+                                else -> NetflixCrimson
+                            }
                             Surface(
-                                color = if (playlist.isActive) MatchGreen.copy(alpha = 0.16f) else CharcoalSurface,
-                                shape = RoundedCornerShape(4.dp)
+                                shape = RoundedCornerShape(11.dp),
+                                color = badgeAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.38f)),
+                                modifier = Modifier.size(44.dp)
                             ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isStalker) StreamFlixIcons.Dns else StreamFlixIcons.PlaylistPlay,
+                                        contentDescription = null,
+                                        tint = badgeAccent,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${playlist.itemCount} Streams",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (playlist.isActive) MatchGreen else SilverText,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    text = playlist.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = PureWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isStalker) {
+                                        buildString {
+                                            append("MAC ${playlist.macAddress}")
+                                            if (playlist.serialNumber.isNotBlank()) append(" · SN ${playlist.serialNumber}")
+                                            append(" · ${playlist.sourceUrl}")
+                                        }
+                                    } else {
+                                        playlist.sourceUrl
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(
+                                        color = if (playlist.isActive) MatchGreen.copy(alpha = 0.16f) else CharcoalSurface,
+                                        shape = RoundedCornerShape(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${playlist.itemCount} Streams",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (playlist.isActive) MatchGreen else SilverText,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (isStalker) {
+                                        Surface(
+                                            color = KidsBlue.copy(alpha = 0.18f),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "STALKER MAG",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = KidsBlue,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (playlist.isBuiltIn) {
+                                        Surface(
+                                            color = CharcoalSurface,
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "OPEN HLS DEMO",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SilverText,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Switch(
+                                checked = playlist.isActive,
+                                onCheckedChange = { onTogglePlaylistActive(playlist.id, it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PureWhite,
+                                    checkedTrackColor = NetflixCrimson,
+                                    uncheckedThumbColor = SilverText,
+                                    uncheckedTrackColor = CharcoalSurface
+                                )
+                            )
+
+                            IconButton(
+                                onClick = { onRefreshPlaylist(playlist.id) },
+                                enabled = !uiState.isImportingPlaylist
+                            ) {
+                                if (cardSyncProgress != null) {
+                                    CircularProgressIndicator(
+                                        color = NetflixCrimson,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh source",
+                                        tint = PureWhite
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { onDeletePlaylist(playlist.id) },
+                                enabled = cardSyncProgress == null
+                            ) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.DeleteOutline,
+                                    contentDescription = "Delete source",
+                                    tint = SilverText
                                 )
                             }
-                            if (isStalker) {
-                                Surface(
-                                    color = KidsBlue.copy(alpha = 0.18f),
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "STALKER MAG",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = KidsBlue,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            } else if (playlist.isBuiltIn) {
-                                Surface(
-                                    color = CharcoalSurface,
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "OPEN HLS DEMO",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SilverText,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
                         }
-                    }
 
-                    Switch(
-                        checked = playlist.isActive,
-                        onCheckedChange = { onTogglePlaylistActive(playlist.id, it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = PureWhite,
-                            checkedTrackColor = NetflixCrimson,
-                            uncheckedThumbColor = SilverText,
-                            uncheckedTrackColor = CharcoalSurface
-                        )
-                    )
-
-                    IconButton(onClick = { onRefreshPlaylist(playlist.id) }) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh source",
-                            tint = PureWhite
-                        )
-                    }
-
-                    IconButton(onClick = { onDeletePlaylist(playlist.id) }) {
-                        Icon(
-                            imageVector = StreamFlixIcons.DeleteOutline,
-                            contentDescription = "Delete source",
-                            tint = SilverText
-                        )
+                        if (cardSyncProgress != null) {
+                            InlineSourceProgressStrip(progress = cardSyncProgress)
+                        }
                     }
                 }
             }
@@ -1216,18 +1359,18 @@ private fun CollapsibleSourceHeader(
 ) {
     var focused by remember { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = when {
             focused -> HighCardSurface
             expanded -> ElevatedCardSurface
-            else -> CharcoalSurface
+            else -> GlassSurface
         },
         border = BorderStroke(
             width = if (focused) 2.dp else 1.dp,
             color = when {
                 focused -> PureWhite
-                expanded -> NetflixCrimson
-                else -> SubtleBorder
+                expanded -> NetflixCrimson.copy(alpha = 0.85f)
+                else -> GlassBorder
             }
         ),
         modifier = Modifier
@@ -1250,16 +1393,36 @@ private fun CollapsibleSourceHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (expanded) {
+                        Modifier.background(
+                            Brush.horizontalGradient(
+                                listOf(CrimsonGlow.copy(alpha = 0.22f), Color.Transparent)
+                            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = NetflixCrimson,
-                modifier = Modifier.size(24.dp)
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = NetflixCrimson.copy(alpha = if (expanded) 0.24f else 0.14f),
+                border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = if (expanded) 0.65f else 0.32f)),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = CrimsonBright,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -1275,18 +1438,18 @@ private fun CollapsibleSourceHeader(
                 )
             }
             Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = if (expanded) NetflixCrimson.copy(alpha = 0.22f) else ObsidianBlack,
-                border = BorderStroke(1.dp, if (expanded) NetflixCrimson else SubtleBorder)
+                shape = RoundedCornerShape(999.dp),
+                color = if (expanded) NetflixCrimson.copy(alpha = 0.26f) else ElevatedCardSurface,
+                border = BorderStroke(1.dp, if (expanded) CrimsonBright else GlassBorder)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = if (expanded) "Hide" else "Add",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = PureWhite
                     )
                     Icon(

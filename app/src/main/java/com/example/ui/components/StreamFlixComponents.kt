@@ -80,7 +80,12 @@ import com.example.data.model.ExternalPlayerInfo
 import com.example.data.model.MediaItemEntity
 import com.example.ui.theme.OutfitDisplayFamily
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonDeep
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
+import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.HighCardSurface
 import com.example.ui.theme.LivePulseRed
 import com.example.ui.theme.MatchGreen
@@ -182,6 +187,7 @@ fun ArtworkImage(
             modifier = modifier
         )
     } else if (isChannelLogoStyle) {
+        var isImageLoading by remember(url) { mutableStateOf(true) }
         val imageRequest = remember(url, maxDecodeWidthPx, maxDecodeHeightPx) {
             ImageRequest.Builder(context)
                 .data(url)
@@ -204,10 +210,22 @@ fun ArtworkImage(
                     .fillMaxSize()
                     .background(ObsidianBlack.copy(alpha = 0.58f))
             )
+            if (isImageLoading) {
+                ShimmerBox(
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxSize()
+                        .padding(start = 26.dp, end = 26.dp, top = 26.dp, bottom = 50.dp)
+                )
+            }
             AsyncImage(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
+                onLoading = { isImageLoading = true },
+                onSuccess = { isImageLoading = false },
+                onError = { isImageLoading = false },
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxSize()
@@ -215,6 +233,7 @@ fun ArtworkImage(
             )
         }
     } else {
+        var isImageLoading by remember(url) { mutableStateOf(true) }
         val imageRequest = remember(url, maxDecodeWidthPx, maxDecodeHeightPx) {
             ImageRequest.Builder(context)
                 .data(url)
@@ -225,15 +244,26 @@ fun ArtworkImage(
                 .addHeader("User-Agent", "Mozilla/5.0 (Android TV; StreamFlix)")
                 .build()
         }
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = contentDescription,
-            placeholder = fallbackPainter,
-            error = fallbackPainter,
-            fallback = fallbackPainter,
-            contentScale = contentScale,
-            modifier = modifier
-        )
+        Box(modifier = modifier) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                placeholder = fallbackPainter,
+                error = fallbackPainter,
+                fallback = fallbackPainter,
+                contentScale = contentScale,
+                onLoading = { isImageLoading = true },
+                onSuccess = { isImageLoading = false },
+                onError = { isImageLoading = false },
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isImageLoading) {
+                ShimmerBox(
+                    shape = RoundedCornerShape(0.dp),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 }
 
@@ -472,6 +502,51 @@ fun NetflixHeroBillboard(
                         ),
                     horizontalAlignment = Alignment.Start
                 ) {
+                    val heroEyebrowLabel = when (item.contentType) {
+                        ContentType.LIVE_TV -> "FEATURED LIVE"
+                        ContentType.SERIES -> "FEATURED SERIES"
+                        ContentType.MOVIE -> "FEATURED MOVIE"
+                    }
+
+                    // Frosted glass eyebrow badge
+                    Surface(
+                        color = GlassSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (item.contentType == ContentType.LIVE_TV) {
+                                LivePulseRed.copy(alpha = 0.55f)
+                            } else {
+                                GlassBorder
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (item.contentType == ContentType.LIVE_TV) LivePulseRed else CrimsonBright
+                                    )
+                            )
+                            Text(
+                                text = heroEyebrowLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.2.sp
+                                ),
+                                color = PureWhite.copy(alpha = 0.92f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(if (isCompactHero) 6.dp else 10.dp))
+
                     // Wide-tracked uppercase display title
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -616,6 +691,44 @@ fun NetflixHeroBillboard(
                         .padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val mobileEyebrow = when (item.contentType) {
+                        ContentType.LIVE_TV -> "FEATURED LIVE"
+                        ContentType.SERIES -> "FEATURED SERIES"
+                        ContentType.MOVIE -> "FEATURED MOVIE"
+                    }
+
+                    Surface(
+                        color = GlassSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (item.contentType == ContentType.LIVE_TV) LivePulseRed.copy(alpha = 0.55f) else GlassBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (item.contentType == ContentType.LIVE_TV) LivePulseRed else CrimsonBright
+                                    )
+                            )
+                            Text(
+                                text = mobileEyebrow,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.1.sp
+                                ),
+                                color = PureWhite.copy(alpha = 0.92f)
+                            )
+                        }
+                    }
+
                     Text(
                         text = displayTitle.uppercase(),
                         fontSize = titleFontSize,
@@ -749,8 +862,11 @@ private fun HeroCirclePlayCta(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = if (focused) PureWhite.copy(alpha = 0.14f) else Color.Transparent,
-        border = if (focused) BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.85f)) else null,
+        color = if (focused) PureWhite.copy(alpha = 0.16f) else GlassSurface.copy(alpha = 0.72f),
+        border = BorderStroke(
+            width = if (focused) 1.6.dp else 1.dp,
+            color = if (focused) PureWhite.copy(alpha = 0.90f) else GlassBorder
+        ),
         modifier = modifier
             .zIndex(if (focused) 3f else 0f)
             .graphicsLayer {
@@ -760,7 +876,7 @@ private fun HeroCirclePlayCta(
             .onFocusChanged { focused = it.isFocused }
     ) {
         Row(
-            modifier = Modifier.padding(end = 12.dp, top = 3.dp, bottom = 3.dp, start = 3.dp),
+            modifier = Modifier.padding(end = 16.dp, top = 4.dp, bottom = 4.dp, start = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -775,10 +891,14 @@ private fun HeroCirclePlayCta(
                         ambientShadowColor = NetflixCrimson
                     }
                     .clip(CircleShape)
-                    .background(NetflixCrimson)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(CrimsonBright, NetflixCrimson, CrimsonDeep)
+                        )
+                    )
                     .border(
-                        width = if (focused) 2.dp else 0.dp,
-                        color = if (focused) PureWhite else Color.Transparent,
+                        width = if (focused) 2.dp else 1.dp,
+                        color = if (focused) PureWhite else PureWhite.copy(alpha = 0.25f),
                         shape = CircleShape
                     ),
                 contentAlignment = Alignment.Center
@@ -795,7 +915,7 @@ private fun HeroCirclePlayCta(
                 Text(
                     text = topLine,
                     style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp
                     ),
                     color = PureWhite
@@ -804,9 +924,9 @@ private fun HeroCirclePlayCta(
                     text = bottomLine,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Medium,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp
                     ),
-                    color = PureWhite.copy(alpha = 0.86f)
+                    color = SilverText
                 )
             }
         }
@@ -833,12 +953,16 @@ private fun HeroCircleIconAction(
         shape = CircleShape,
         color = when {
             focused -> NetflixCrimson
-            isActive -> PureWhite.copy(alpha = 0.22f)
-            else -> ObsidianBlack.copy(alpha = 0.45f)
+            isActive -> NetflixCrimson.copy(alpha = 0.28f)
+            else -> GlassSurface
         },
         border = BorderStroke(
             width = if (focused) 2.dp else 1.dp,
-            color = if (focused) PureWhite else PureWhite.copy(alpha = 0.28f)
+            color = when {
+                focused -> PureWhite
+                isActive -> CrimsonBright.copy(alpha = 0.72f)
+                else -> GlassBorder
+            }
         ),
         modifier = modifier
             .zIndex(if (focused) 3f else 0f)
@@ -846,7 +970,7 @@ private fun HeroCircleIconAction(
                 scaleX = scale
                 scaleY = scale
             }
-            .size(38.dp)
+            .size(40.dp)
             .onFocusChanged { focused = it.isFocused }
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -875,7 +999,7 @@ private fun HeroPreviewThumbCard(
         animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "hero_thumb_scale"
     )
-    val thumbShape = RoundedCornerShape(8.dp)
+    val thumbShape = RoundedCornerShape(10.dp)
 
     Surface(
         onClick = onClick,
@@ -951,6 +1075,17 @@ fun NetflixSwimlaneHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .width(3.5.dp)
+                .height(20.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(CrimsonBright, NetflixCrimson, CrimsonDeep)
+                    )
+                )
+        )
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
@@ -961,15 +1096,18 @@ fun NetflixSwimlaneHeader(
         )
         if (!badge.isNullOrBlank()) {
             Surface(
-                color = ElevatedCardSurface,
-                shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(1.dp, SubtleBorder)
+                color = GlassSurface,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, GlassBorder)
             ) {
                 Text(
                     text = badge,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
+                    ),
                     color = SilverText,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
@@ -1003,9 +1141,10 @@ fun MediaPosterCard(
             .width(cardWidth)
             .aspectRatio(aspect)
             .netflixTvFocusable(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(11.dp),
                 focusedScale = 1.09f,
                 focusedBorderWidth = 2.5.dp,
+                unfocusedBorderColor = GlassBorder,
                 onFocused = onFocused,
                 onClick = onClick
             )
@@ -1107,19 +1246,34 @@ fun MediaPosterCard(
                             Icon(
                                 imageVector = if (isFavorite) StreamFlixIcons.Star else StreamFlixIcons.StarOutline,
                                 contentDescription = if (isFavorite) "Remove favorite channel" else "Add favorite channel",
-                                tint = if (isFavorite) Color(0xFFFFD54F) else PureWhite.copy(alpha = 0.85f),
+                                tint = if (isFavorite) GoldAccent else PureWhite.copy(alpha = 0.85f),
                                 modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                 }
-                Surface(color = LivePulseRed, shape = RoundedCornerShape(4.dp)) {
-                    Text(
-                        text = if (item.channelNumber > 0) "CH ${item.channelNumber}" else "LIVE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PureWhite,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
+                Surface(
+                    color = LivePulseRed.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(0.75.dp, PureWhite.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(PureWhite)
+                        )
+                        Text(
+                            text = if (item.channelNumber > 0) "CH ${item.channelNumber}" else "LIVE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PureWhite
+                        )
+                    }
                 }
             }
         }
@@ -1157,20 +1311,25 @@ fun MediaPosterCard(
             }
         }
 
-        // Continue Watching Netflix Red Progress Bar
+        // Continue Watching Crimson Gradient Progress Bar
         if (showProgress && item.progressFraction > 0.01f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(3.5.dp)
-                    .background(PureWhite.copy(alpha = 0.25f))
+                    .height(4.dp)
+                    .background(PureWhite.copy(alpha = 0.22f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(item.progressFraction)
-                        .background(NetflixCrimson)
+                        .clip(RoundedCornerShape(topEnd = 999.dp, bottomEnd = 999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(CrimsonBright, NetflixCrimson)
+                            )
+                        )
                 )
             }
         }
@@ -1216,6 +1375,15 @@ fun Top10LiveRow(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy((-14).dp)
             ) {
+                val rankStrokeBrush = remember {
+                    Brush.verticalGradient(
+                        listOf(
+                            PureWhite.copy(alpha = 0.78f),
+                            SilverText.copy(alpha = 0.48f),
+                            NetflixCrimson.copy(alpha = 0.68f)
+                        )
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .padding(bottom = 2.dp)
@@ -1226,9 +1394,9 @@ fun Top10LiveRow(
                         style = TextStyle(
                             fontFamily = OutfitDisplayFamily,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 80.sp,
-                            color = HighCardSurface,
-                            drawStyle = Stroke(width = 6f)
+                            fontSize = 84.sp,
+                            brush = rankStrokeBrush,
+                            drawStyle = Stroke(width = 7f)
                         )
                     )
                     Text(
@@ -1236,8 +1404,8 @@ fun Top10LiveRow(
                         style = TextStyle(
                             fontFamily = OutfitDisplayFamily,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 80.sp,
-                            color = ObsidianBlack.copy(alpha = 0.85f)
+                            fontSize = 84.sp,
+                            color = ObsidianBlack.copy(alpha = 0.90f)
                         )
                     )
                 }

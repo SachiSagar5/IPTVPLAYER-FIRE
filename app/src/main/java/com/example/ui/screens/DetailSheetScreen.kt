@@ -71,10 +71,12 @@ import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.EpisodeRowSkeleton
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.components.netflixTvFocusable
 import com.example.ui.components.rememberRegisteredFocusRequester
+import com.example.ui.components.rememberShimmerBrush
 import com.example.ui.theme.OutfitDisplayFamily
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
@@ -478,8 +480,22 @@ fun SeriesDetailScreen(
                 }
             }
 
+            // Episodes Loading Skeletons when fetching Stalker seasons/episodes on demand
+            if (isLoadingEpisodes) {
+                items(4, key = { "ep_skel_$it" }) { idx ->
+                    val shimmerBrush = rememberShimmerBrush()
+                    EpisodeRowSkeleton(
+                        isWide = isWide,
+                        horizontalMargin = horizontalMargin,
+                        brush = shimmerBrush,
+                        modifier = if (idx == 0) Modifier.testTag("episode_list_skeleton") else Modifier
+                    )
+                }
+            }
+
             // Episodes List
-            items(episodesInSeason, key = { "ep_${it.id}" }) { episode ->
+            if (!isLoadingEpisodes || episodesInSeason.size > 1) {
+                items(episodesInSeason, key = { "ep_${it.id}" }) { episode ->
                 val epKey = "ep_${episode.id}"
                 val epFocusRequester = rememberRegisteredFocusRequester(epKey, focusRegistry)
                 var epFocused by remember { mutableStateOf(false) }
@@ -616,6 +632,7 @@ fun SeriesDetailScreen(
                         }
                     }
                 }
+            }
             }
 
             if (relatedSeries.isNotEmpty()) {

@@ -78,8 +78,12 @@ import com.example.data.model.UserProfile
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.StreamFlixWordmark
 import com.example.ui.components.netflixTvFocusable
+import androidx.compose.ui.draw.drawBehind
+import com.example.ui.theme.AmbientIndigo
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.MutedText
 import com.example.ui.theme.NetflixCrimson
 import com.example.ui.theme.ObsidianBlack
@@ -127,17 +131,22 @@ fun WhoIsWatchingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBlack)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        NetflixCrimson.copy(alpha = 0.16f),
-                        Color(0xFF0A0A0D),
-                        ObsidianBlack
-                    ),
-                    center = Offset.Unspecified,
-                    radius = 950f
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(NetflixCrimson.copy(alpha = 0.22f), Color.Transparent),
+                        center = Offset(size.width * 0.25f, size.height * 0.14f),
+                        radius = size.maxDimension * 0.65f
+                    )
                 )
-            )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(AmbientIndigo.copy(alpha = 0.45f), Color.Transparent),
+                        center = Offset(size.width * 0.80f, size.height * 0.82f),
+                        radius = size.maxDimension * 0.62f
+                    )
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("who_is_watching_screen")
@@ -234,6 +243,7 @@ fun WhoIsWatchingScreen(
                     ProfileTileCard(
                         profile = profile,
                         avatarSize = avatarSize,
+                        isActive = profile.id == activeProfileId,
                         isManaging = isManaging,
                         showLockHint = !profile.isKids && hasParentalPin,
                         onClick = {
@@ -267,32 +277,47 @@ fun WhoIsWatchingScreen(
 
             Spacer(modifier = Modifier.height(buttonTopSpacer))
 
-            // Manage Profiles / Done Button (compact Netflix outlined pill)
+            // Manage Profiles / Done Button (frosted cinema glass pill)
             var manageFocused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .onFocusChanged { manageFocused = it.isFocused }
                     .netflixTvFocusable(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(999.dp),
                         focusedScale = 1.05f,
                         focusedBorderColor = PureWhite,
-                        unfocusedBorderColor = if (isManaging) PureWhite else MutedText,
+                        unfocusedBorderColor = if (isManaging) PureWhite else GlassBorder,
                         onClick = { isManaging = !isManaging }
                     )
                     .background(
-                        if (isManaging) PureWhite else if (manageFocused) ElevatedCardSurface else Color.Transparent
+                        when {
+                            isManaging -> PureWhite
+                            manageFocused -> ElevatedCardSurface
+                            else -> GlassSurface
+                        }
                     )
-                    .padding(horizontal = 22.dp, vertical = 9.dp)
+                    .padding(horizontal = 24.dp, vertical = 11.dp)
                     .testTag("manage_profiles_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isManaging) "Done" else "Manage Profiles",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (isManaging) ObsidianBlack else if (manageFocused) PureWhite else SilverText,
-                    letterSpacing = 1.sp,
-                    textAlign = TextAlign.Center
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isManaging) Icons.Filled.Check else Icons.Filled.Edit,
+                        contentDescription = null,
+                        tint = if (isManaging) ObsidianBlack else if (manageFocused) PureWhite else SilverText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (isManaging) "Done" else "Manage Profiles",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isManaging) ObsidianBlack else if (manageFocused) PureWhite else SilverText,
+                        letterSpacing = 0.8.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -343,70 +368,92 @@ fun WhoIsWatchingScreen(
 private fun ProfileTileCard(
     profile: UserProfile,
     avatarSize: Dp,
+    isActive: Boolean,
     isManaging: Boolean,
     showLockHint: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
+    val palette = profilePalettes[profile.avatarIndex.mod(profilePalettes.size)]
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (focused) 0.52f else if (isActive) 0.22f else 0f,
+        label = "profile_halo_alpha"
+    )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.width(avatarSize + 10.dp)
+        modifier = modifier.width(avatarSize + 16.dp)
     ) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(avatarSize)
-                .onFocusChanged { focused = it.isFocused }
-                .netflixTvFocusable(
-                    shape = CircleShape,
-                    focusedScale = 1.08f,
-                    focusedBorderWidth = 2.5.dp,
-                    focusedBorderColor = PureWhite,
-                    unfocusedBorderColor = SubtleBorder.copy(alpha = 0.45f),
-                    onClick = onClick
-                )
-                .clip(CircleShape)
+                .size(avatarSize + 12.dp)
+                .drawBehind {
+                    if (glowAlpha > 0.01f) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(palette.start.copy(alpha = glowAlpha), Color.Transparent)
+                            ),
+                            radius = size.minDimension * 0.62f
+                        )
+                    }
+                }
         ) {
-            ProfileAvatarArtwork(
-                avatarIndex = profile.avatarIndex,
-                isKids = profile.isKids,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Edit overlay when in Manage Profiles mode
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isManaging,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(ObsidianBlack.copy(alpha = 0.56f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
+            Box(
+                modifier = Modifier
+                    .size(avatarSize)
+                    .onFocusChanged { focused = it.isFocused }
+                    .netflixTvFocusable(
                         shape = CircleShape,
-                        color = ObsidianBlack.copy(alpha = 0.8f),
-                        border = BorderStroke(1.5.dp, PureWhite),
-                        modifier = Modifier.size((avatarSize * 0.42f).coerceIn(32.dp, 40.dp))
+                        focusedScale = 1.09f,
+                        focusedBorderWidth = 2.5.dp,
+                        focusedBorderColor = PureWhite,
+                        unfocusedBorderColor = if (isActive) palette.start.copy(alpha = 0.8f) else GlassBorder,
+                        onClick = onClick
+                    )
+                    .clip(CircleShape)
+            ) {
+                ProfileAvatarArtwork(
+                    avatarIndex = profile.avatarIndex,
+                    isKids = profile.isKids,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Edit overlay when in Manage Profiles mode
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isManaging,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianBlack.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "Edit ${profile.name}",
-                                tint = PureWhite,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = ObsidianBlack.copy(alpha = 0.82f),
+                            border = BorderStroke(1.5.dp, PureWhite),
+                            modifier = Modifier.size((avatarSize * 0.42f).coerceIn(32.dp, 40.dp))
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Edit ${profile.name}",
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -423,11 +470,21 @@ private fun ProfileTileCard(
             Text(
                 text = profile.name,
                 style = MaterialTheme.typography.titleSmall,
-                color = if (focused) PureWhite else SilverText,
-                fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+                color = if (focused || isActive) PureWhite else SilverText,
+                fontWeight = if (focused || isActive) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
+            )
+        }
+        if (isActive && !isManaging) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .width(18.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.start)
             )
         }
     }

@@ -101,8 +101,15 @@ import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.WhoIsWatchingScreen
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import com.example.ui.theme.AmbientIndigo
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CrimsonDeep
+import com.example.ui.theme.CrimsonGlow
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.HighCardSurface
 import com.example.ui.theme.MutedText
 import com.example.ui.theme.NetflixCrimson
@@ -232,6 +239,22 @@ fun StreamFlixApp(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBlack)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(CrimsonGlow.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.18f, 0f),
+                        radius = size.maxDimension * 0.65f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(AmbientIndigo.copy(alpha = 0.28f), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.14f),
+                        radius = size.maxDimension * 0.55f
+                    )
+                )
+            }
             .onPreviewKeyEvent { keyEvent ->
                 // Global Fire TV / Android TV Hardware Remote Shortcuts (when not inside fullscreen player or profile picker)
                 if (uiState.activePlayerItem == null &&
@@ -273,7 +296,7 @@ fun StreamFlixApp(
         val isWideScreen = screenWidth >= 600.dp
 
         Scaffold(
-            containerColor = ObsidianBlack,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 SnackbarHost(hostState = snackbarHostState) { data ->
@@ -282,7 +305,7 @@ fun StreamFlixApp(
                         containerColor = ElevatedCardSurface,
                         contentColor = PureWhite,
                         actionColor = NetflixCrimson,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     )
                 }
             },
@@ -292,39 +315,57 @@ fun StreamFlixApp(
                     uiState.selectedDetailItem == null &&
                     uiState.selectedSeriesDetail == null
                 ) {
-                    NavigationBar(
-                        containerColor = ObsidianBlack.copy(alpha = 0.96f),
-                        contentColor = PureWhite,
-                        windowInsets = WindowInsets.navigationBars,
-                        tonalElevation = 0.dp
-                    ) {
-                        mobileBottomDestinations.forEach { nav ->
-                            val selected = uiState.currentDestination == nav.destination
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.navigateTo(nav.destination) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                                        contentDescription = nav.label
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            GlassBorder,
+                                            NetflixCrimson.copy(alpha = 0.55f),
+                                            GlassBorder,
+                                            Color.Transparent
+                                        )
                                     )
-                                },
-                                label = {
-                                    Text(
-                                        text = nav.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = PureWhite,
-                                    selectedTextColor = PureWhite,
-                                    indicatorColor = NetflixCrimson.copy(alpha = 0.22f),
-                                    unselectedIconColor = MutedText,
-                                    unselectedTextColor = MutedText
-                                ),
-                                modifier = Modifier.testTag("nav_${nav.destination.name.lowercase()}")
-                            )
+                                )
+                        )
+                        NavigationBar(
+                            containerColor = CharcoalSurface.copy(alpha = 0.94f),
+                            contentColor = PureWhite,
+                            windowInsets = WindowInsets.navigationBars,
+                            tonalElevation = 0.dp
+                        ) {
+                            mobileBottomDestinations.forEach { nav ->
+                                val selected = uiState.currentDestination == nav.destination
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.navigateTo(nav.destination) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
+                                            contentDescription = nav.label
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = nav.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = PureWhite,
+                                        selectedTextColor = PureWhite,
+                                        indicatorColor = NetflixCrimson.copy(alpha = 0.26f),
+                                        unselectedIconColor = MutedText,
+                                        unselectedTextColor = MutedText
+                                    ),
+                                    modifier = Modifier.testTag("nav_${nav.destination.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -584,25 +625,39 @@ fun StreamFlixApp(
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = CharcoalSurface,
-                    border = BorderStroke(1.dp, NetflixCrimson)
+                    shape = RoundedCornerShape(18.dp),
+                    color = GlassSurface,
+                    border = BorderStroke(1.2.dp, NetflixCrimson.copy(alpha = 0.8f)),
+                    shadowElevation = 18.dp
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                        modifier = Modifier
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(NetflixCrimson.copy(alpha = 0.16f), Color.Transparent)
+                                )
+                            )
+                            .padding(horizontal = 24.dp, vertical = 18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         CircularProgressIndicator(
                             color = NetflixCrimson,
                             strokeWidth = 3.dp,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(28.dp)
                         )
-                        Text(
-                            text = "Authorizing Stalker Portal Stream…",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = PureWhite
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Authorizing Stalker Stream",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite
+                            )
+                            Text(
+                                text = "Securing fresh playback link…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
                     }
                 }
             }
@@ -745,61 +800,79 @@ private fun NetflixDashboardTopBar(
             StreamFlixWordmark(compact = false, textOnly = true)
         }
 
-        // Clean right-aligned nav links + Search + Settings + Circular Profile Avatar
+        // Frosted glass navigation capsule + Search + Settings + Circular Profile Avatar
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(18.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            topLinks.forEach { (destination, label) ->
-                val selected = currentDestination == destination
-                var focused by remember { mutableStateOf(false) }
-                val scale by animateFloatAsState(
-                    targetValue = if (focused) 1.06f else 1f,
-                    animationSpec = NetflixSmoothMotion.bounceSpring(),
-                    label = "top_nav_scale"
-                )
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (focused) PureWhite.copy(alpha = 0.16f) else Color.Transparent)
-                        .onFocusChanged { focused = it.isFocused }
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
-                                keyEvent.nativeKeyEvent.isConfirmKey()
-                            ) {
-                                onSelectDestination(destination)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .clickable { onSelectDestination(destination) }
-                        .focusable()
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                        .testTag("rail_${destination.name.lowercase()}")
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isFloatingOverHero) ObsidianBlack.copy(alpha = 0.56f) else GlassSurface,
+                border = BorderStroke(1.dp, GlassBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = if (selected || focused) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal
-                        ),
-                        color = if (selected || focused) PureWhite else PureWhite.copy(alpha = 0.78f),
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(if (selected) 18.dp else 0.dp)
-                            .height(2.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(NetflixCrimson)
-                    )
+                    topLinks.forEach { (destination, label) ->
+                        val selected = currentDestination == destination
+                        var focused by remember { mutableStateOf(false) }
+                        val scale by animateFloatAsState(
+                            targetValue = if (focused) 1.06f else 1f,
+                            animationSpec = NetflixSmoothMotion.bounceSpring(),
+                            label = "top_nav_scale"
+                        )
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    when {
+                                        focused -> PureWhite.copy(alpha = 0.22f)
+                                        selected -> NetflixCrimson.copy(alpha = 0.24f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .onFocusChanged { focused = it.isFocused }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
+                                        keyEvent.nativeKeyEvent.isConfirmKey()
+                                    ) {
+                                        onSelectDestination(destination)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clickable { onSelectDestination(destination) }
+                                .focusable()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("rail_${destination.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (selected || focused) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal
+                                ),
+                                color = if (selected || focused) PureWhite else PureWhite.copy(alpha = 0.78f),
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 16.dp else 0.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(NetflixCrimson)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -831,11 +904,11 @@ private fun NetflixDashboardTopBar(
             Surface(
                 shape = CircleShape,
                 border = BorderStroke(
-                    width = if (profileFocused) 2.dp else 1.dp,
-                    color = if (profileFocused) PureWhite else PureWhite.copy(alpha = 0.45f)
+                    width = if (profileFocused) 2.dp else 1.5.dp,
+                    color = if (profileFocused) PureWhite else NetflixCrimson.copy(alpha = 0.75f)
                 ),
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(34.dp)
                     .graphicsLayer {
                         scaleX = profileScale
                         scaleY = profileScale
@@ -881,21 +954,27 @@ private fun DashboardTopIconButton(
         label = "top_icon_scale"
     )
 
-    Box(
+    Surface(
+        shape = CircleShape,
+        color = when {
+            focused -> PureWhite.copy(alpha = 0.24f)
+            selected -> NetflixCrimson.copy(alpha = 0.28f)
+            else -> ObsidianBlack.copy(alpha = 0.52f)
+        },
+        border = BorderStroke(
+            width = if (focused) 1.5.dp else 1.dp,
+            color = when {
+                focused -> PureWhite
+                selected -> NetflixCrimson
+                else -> GlassBorder
+            }
+        ),
         modifier = modifier
-            .size(32.dp)
+            .size(36.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(CircleShape)
-            .background(
-                when {
-                    focused -> PureWhite.copy(alpha = 0.22f)
-                    selected -> NetflixCrimson.copy(alpha = 0.25f)
-                    else -> Color.Transparent
-                }
-            )
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP &&
@@ -908,15 +987,16 @@ private fun DashboardTopIconButton(
                 }
             }
             .clickable { onClick() }
-            .focusable(),
-        contentAlignment = Alignment.Center
+            .focusable()
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (selected) NetflixCrimson else PureWhite,
-            modifier = Modifier.size(19.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (selected) NetflixCrimson else PureWhite,
+                modifier = Modifier.size(19.dp)
+            )
+        }
     }
 }
 
@@ -930,100 +1010,152 @@ private fun NetflixTopBar(
     onPlaylistsClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(ObsidianBlack, ObsidianBlack.copy(alpha = 0.85f))
+                    listOf(ObsidianBlack.copy(alpha = 0.96f), CharcoalSurface.copy(alpha = 0.88f))
                 )
             )
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Surface(
-            onClick = onLogoClick,
-            color = Color.Transparent
-        ) {
-            StreamFlixWordmark(compact = false)
-        }
-
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Surface(
-                onClick = onPlaylistsClick,
-                shape = RoundedCornerShape(8.dp),
-                color = if (currentDestination == AppDestination.PLAYLISTS) NetflixCrimson else HighCardSurface,
-                border = BorderStroke(
-                    1.dp,
-                    if (currentDestination == AppDestination.PLAYLISTS) NetflixCrimson else SubtleBorder
-                ),
-                modifier = Modifier
-                    .height(38.dp)
-                    .testTag("topbar_m3u_button")
+                onClick = onLogoClick,
+                color = Color.Transparent
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = StreamFlixIcons.AddLink,
-                        contentDescription = "M3U and Stalker Portals",
-                        tint = PureWhite,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Sources",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = PureWhite
-                    )
-                }
+                StreamFlixWordmark(compact = false)
             }
 
-            IconButton(
-                onClick = onSearchClick,
-                modifier = Modifier.testTag("topbar_search_button")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = "Search",
-                    tint = if (currentDestination == AppDestination.SEARCH) NetflixCrimson else PureWhite
-                )
-            }
-
-            IconButton(
-                onClick = onSettingsClick,
-                modifier = Modifier.testTag("topbar_settings_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = "Settings and Parental Controls",
-                    tint = if (currentDestination == AppDestination.SETTINGS) NetflixCrimson else PureWhite
-                )
-            }
-
-            IconButton(
-                onClick = onProfileClick,
-                modifier = Modifier.testTag("topbar_profile_switcher")
-            ) {
+                val sourcesSelected = currentDestination == AppDestination.PLAYLISTS
                 Surface(
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier.size(30.dp)
+                    onClick = onPlaylistsClick,
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (sourcesSelected) NetflixCrimson else GlassSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (sourcesSelected) NetflixCrimson else GlassBorder
+                    ),
+                    modifier = Modifier
+                        .height(38.dp)
+                        .testTag("topbar_m3u_button")
                 ) {
-                    ProfileAvatarArtwork(
-                        avatarIndex = activeProfile.avatarIndex,
-                        isKids = activeProfile.isKids,
-                        showKidsBadge = false,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Row(
+                        modifier = Modifier
+                            .then(
+                                if (sourcesSelected) {
+                                    Modifier.background(
+                                        Brush.horizontalGradient(listOf(NetflixCrimson, CrimsonDeep))
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = StreamFlixIcons.AddLink,
+                            contentDescription = "M3U and Stalker Portals",
+                            tint = PureWhite,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Sources",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PureWhite
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onSearchClick,
+                    modifier = Modifier.testTag("topbar_search_button")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (currentDestination == AppDestination.SEARCH) NetflixCrimson.copy(alpha = 0.22f) else GlassSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (currentDestination == AppDestination.SEARCH) NetflixCrimson else GlassBorder
+                        ),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "Search",
+                                tint = if (currentDestination == AppDestination.SEARCH) NetflixCrimson else PureWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onSettingsClick,
+                    modifier = Modifier.testTag("topbar_settings_button")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (currentDestination == AppDestination.SETTINGS) NetflixCrimson.copy(alpha = 0.22f) else GlassSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (currentDestination == AppDestination.SETTINGS) NetflixCrimson else GlassBorder
+                        ),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Settings and Parental Controls",
+                                tint = if (currentDestination == AppDestination.SETTINGS) NetflixCrimson else PureWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onProfileClick,
+                    modifier = Modifier.testTag("topbar_profile_switcher")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        border = BorderStroke(1.5.dp, NetflixCrimson.copy(alpha = 0.75f)),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        ProfileAvatarArtwork(
+                            avatarIndex = activeProfile.avatarIndex,
+                            isKids = activeProfile.isKids,
+                            showKidsBadge = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, GlassBorder, Color.Transparent)
+                    )
+                )
+        )
     }
 }

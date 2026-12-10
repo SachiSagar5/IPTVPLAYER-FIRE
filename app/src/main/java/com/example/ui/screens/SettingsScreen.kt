@@ -5,7 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,7 +52,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.backup.AutoRefreshPolicy
@@ -60,7 +66,11 @@ import com.example.data.model.PlaylistSourceType
 import com.example.data.parser.M3uExporter
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonGlow
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.HighCardSurface
 import com.example.ui.theme.KidsBlue
 import com.example.ui.theme.MatchGreen
@@ -153,17 +163,81 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "SETTINGS & CONTROLS",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = PureWhite
-                )
-                Text(
-                    text = "Manage parental PIN protection, Kids Safe Mode, and seamless external video player integration.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText
-                )
+            val activeProfile = settings.activeProfile
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GlassSurface,
+                border = BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(CrimsonGlow.copy(alpha = 0.22f), Color.Transparent)
+                            )
+                        )
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ProfileAvatarArtwork(
+                        avatarIndex = activeProfile.avatarIndex,
+                        isKids = activeProfile.isKids,
+                        showKidsBadge = false,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "SETTINGS & CONTROLS",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Active profile: ${settings.profileName} · Parental lock, playback & backup",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (settings.parentalEnabled) NetflixCrimson.copy(alpha = 0.22f) else ElevatedCardSurface,
+                                    border = BorderStroke(1.dp, if (settings.parentalEnabled) CrimsonBright.copy(alpha = 0.6f) else GlassBorder)
+                                ) {
+                                    Text(
+                                        text = if (settings.parentalEnabled) "PIN Lock Active" else "PIN Lock Off",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = PureWhite,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ElevatedCardSurface,
+                                    border = BorderStroke(1.dp, GlassBorder)
+                                ) {
+                                    Text(
+                                        text = "Refresh: ${AutoRefreshPolicy.labelForHours(settings.autoRefreshIntervalHours)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = SilverText,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1041,21 +1115,42 @@ private fun SettingsCard(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = CharcoalSurface,
-        border = BorderStroke(1.dp, SubtleBorder),
+        border = BorderStroke(1.dp, GlassBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(ElevatedCardSurface.copy(alpha = 0.72f), CharcoalSurface)
+                    )
+                )
+                .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(bottom = 6.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(bottom = 8.dp)
             ) {
-                Icon(imageVector = icon, contentDescription = null, tint = NetflixCrimson)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = NetflixCrimson.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.36f)),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = CrimsonBright,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,

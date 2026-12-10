@@ -15,6 +15,7 @@ import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistSourceType
 import com.example.data.model.SeriesGroup
+import com.example.data.model.SourceSyncProgress
 import com.example.data.model.UserProfile
 import com.example.data.backup.AutoRefreshPolicy
 import com.example.data.network.PhoneCredentialSyncServer
@@ -97,7 +98,9 @@ data class StreamFlixUiState(
     val activePlayerItem: MediaItemEntity? = null,
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
+    val isCatalogLoaded: Boolean = false,
     val isImportingPlaylist: Boolean = false,
+    val sourceSyncProgress: SourceSyncProgress? = null,
     val isExportingM3u: Boolean = false,
     val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
@@ -134,6 +137,7 @@ private data class LocalInteractionState(
     val externalChooserItem: MediaItemEntity? = null,
     val pinPrompt: PinPromptState? = null,
     val isImportingPlaylist: Boolean = false,
+    val sourceSyncProgress: SourceSyncProgress? = null,
     val isExportingM3u: Boolean = false,
     val exportProgressText: String? = null,
     val lastExportSummary: String? = null,
@@ -264,7 +268,9 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             activePlayerItem = local.activePlayerItem,
             externalChooserItem = local.externalChooserItem,
             pinPrompt = local.pinPrompt,
+            isCatalogLoaded = true,
             isImportingPlaylist = local.isImportingPlaylist,
+            sourceSyncProgress = local.sourceSyncProgress,
             isExportingM3u = local.isExportingM3u,
             exportProgressText = local.exportProgressText,
             lastExportSummary = local.lastExportSummary,
@@ -891,13 +897,30 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Playlist & Stalker Portal Operations ---
 
+    private fun updateSyncProgress(fraction: Float, stage: String, stepIndex: Int) {
+        localState.update { state ->
+            val current = state.sourceSyncProgress ?: return@update state
+            state.copy(sourceSyncProgress = current.advanceTo(fraction, stage, stepIndex))
+        }
+    }
+
     fun importM3uUrl(name: String, url: String) {
         viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
-            val result = repository.importPlaylistFromUrl(name, url)
+            val label = name.trim().ifBlank { runCatching { Uri.parse(url.trim()).host }.getOrNull().orEmpty().ifBlank { "M3U Playlist" } }
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting(label, isMacPortal = false),
+                    statusMessage = null
+                )
+            }
+            val result = repository.importPlaylistFromUrl(name, url) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
             localState.update {
                 it.copy(
                     isImportingPlaylist = false,
+                    sourceSyncProgress = null,
                     statusMessage = result.fold(
                         onSuccess = { count -> "Loaded $count streams from M3U playlist!" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to load M3U URL." }
@@ -916,7 +939,14 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         deviceId2: String = ""
     ) {
         viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
+            val label = name.trim().ifBlank { runCatching { Uri.parse(portalUrl.trim()).host }.getOrNull().orEmpty().ifBlank { "MAC Portal" } }
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting(label, isMacPortal = true),
+                    statusMessage = null
+                )
+            }
             val result = repository.importStalkerPortal(
                 name = name,
                 portalUrl = portalUrl,
@@ -924,10 +954,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 serialNumber = serialNumber,
                 deviceId1 = deviceId1,
                 deviceId2 = deviceId2
-            )
+            ) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
             localState.update {
                 it.copy(
                     isImportingPlaylist = false,
+                    sourceSyncProgress = null,
                     statusMessage = result.fold(
                         onSuccess = { summary -> "Connected MAC Portal · ${summary.formatBreakdown()}" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to connect Stalker Portal." }
@@ -939,11 +972,20 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     fun importM3uRawText(name: String, rawText: String) {
         viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
-            val result = repository.importPlaylistFromRawText(name, rawText)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting(name.ifBlank { "Pasted M3U" }, isMacPortal = false),
+                    statusMessage = null
+                )
+            }
+            val result = repository.importPlaylistFromRawText(name, rawText) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
             localState.update {
                 it.copy(
                     isImportingPlaylist = false,
+                    sourceSyncProgress = null,
                     statusMessage = result.fold(
                         onSuccess = { count -> "Imported $count streams from pasted M3U!" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to parse M3U text." }
@@ -955,11 +997,20 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     fun importM3uFile(uri: Uri) {
         viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true, statusMessage = null) }
-            val result = repository.importPlaylistFromUri(uri)
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting("Local M3U File", isMacPortal = false),
+                    statusMessage = null
+                )
+            }
+            val result = repository.importPlaylistFromUri(uri) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
             localState.update {
                 it.copy(
                     isImportingPlaylist = false,
+                    sourceSyncProgress = null,
                     statusMessage = result.fold(
                         onSuccess = { count -> "Imported $count streams from local M3U file!" },
                         onFailure = { err -> err.localizedMessage ?: "Failed to read M3U file." }
@@ -971,11 +1022,25 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     fun refreshPlaylist(playlistId: Long) {
         viewModelScope.launch {
-            localState.update { it.copy(isImportingPlaylist = true) }
-            val result = repository.refreshPlaylist(playlistId)
+            val target = uiState.value.playlists.firstOrNull { it.id == playlistId }
+            val isMac = target?.sourceType == PlaylistSourceType.STALKER_PORTAL
+            localState.update {
+                it.copy(
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting(
+                        sourceName = target?.name ?: "Source",
+                        isMacPortal = isMac,
+                        refreshingPlaylistId = playlistId
+                    )
+                )
+            }
+            val result = repository.refreshPlaylist(playlistId) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
             localState.update {
                 it.copy(
                     isImportingPlaylist = false,
+                    sourceSyncProgress = null,
                     statusMessage = result.fold(
                         onSuccess = { summary -> "Source refreshed · ${summary.formatBreakdown()}" },
                         onFailure = { err -> err.localizedMessage ?: "Could not refresh source." }

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +13,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -35,22 +39,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
+import com.example.ui.components.BrowsePageSkeleton
+import com.example.ui.components.MacPortalProgressCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetflixHeroBillboard
 import com.example.ui.components.NetflixSwimlaneHeader
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.Top10LiveRow
 import com.example.ui.components.rememberRegisteredFocusRequester
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonDeep
+import com.example.ui.theme.CrimsonGlow
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.KidsBlue
 import com.example.ui.theme.MatchGreen
 import com.example.ui.theme.NetflixCrimson
@@ -138,11 +154,37 @@ fun BrowseScreen(
         if (cat.isNullOrBlank()) visibleSeriesGroups else visibleSeriesGroups.filter { it.groupTitle == cat }
     }
 
+    val heroHeight = remember(isWideScreen, screenHeight, destination) {
+        if (isWideScreen) {
+            if (destination == AppDestination.HOME) {
+                (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
+            } else {
+                (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
+            }
+        } else {
+            450.dp
+        }
+    }
+
     val isCurrentTabEmpty = when (destination) {
         AppDestination.MOVIES -> uiState.movieItems.isEmpty()
         AppDestination.SERIES -> uiState.seriesGroups.isEmpty()
         AppDestination.LIVE_TV -> uiState.liveItems.isEmpty()
         else -> uiState.allItems.isEmpty()
+    }
+
+    if (!uiState.isCatalogLoaded || (uiState.isImportingPlaylist && isCurrentTabEmpty)) {
+        Column(modifier = modifier.fillMaxSize()) {
+            topOverlay?.invoke()
+            BrowsePageSkeleton(
+                isWideScreen = isWideScreen,
+                heroHeight = heroHeight,
+                destination = destination,
+                syncProgress = uiState.sourceSyncProgress,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        return
     }
 
     if (isCurrentTabEmpty) {
@@ -211,18 +253,6 @@ fun BrowseScreen(
             destination == AppDestination.MOVIES -> "Featured Movies"
             destination == AppDestination.SERIES -> "Featured Series"
             else -> "Featured"
-        }
-    }
-
-    val heroHeight = remember(isWideScreen, screenHeight, destination) {
-        if (isWideScreen) {
-            if (destination == AppDestination.HOME) {
-                (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
-            } else {
-                (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
-            }
-        } else {
-            450.dp
         }
     }
 
@@ -360,6 +390,17 @@ fun BrowseScreen(
                 onOpenDetails = { onInfoClick(heroItem) },
                 onLaunchExternal = { onExternalPlayClick(heroItem) }
             )
+        }
+
+        val activeSyncProgress = uiState.sourceSyncProgress
+        if (uiState.isImportingPlaylist && activeSyncProgress != null) {
+            item(key = "browse_sync_progress_banner", contentType = "banner") {
+                MacPortalProgressCard(
+                    progress = activeSyncProgress,
+                    compact = true,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
+                )
+            }
         }
 
         // Category Filter Chips Strip + Manage Groups Trigger
@@ -885,39 +926,132 @@ private fun EmptyCatalogView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = GlassSurface,
+            border = BorderStroke(1.dp, GlassBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
         ) {
-            Icon(
-                imageVector = emptyIcon,
-                contentDescription = null,
-                tint = NetflixCrimson,
-                modifier = Modifier.size(64.dp)
-            )
-            Text(
-                text = headline,
-                style = MaterialTheme.typography.headlineMedium,
-                color = PureWhite
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = SilverText
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Button(
-                onClick = onOpenPlaylists,
-                colors = ButtonDefaults.buttonColors(containerColor = NetflixCrimson, contentColor = PureWhite),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.testTag("empty_add_m3u_button")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                CrimsonGlow.copy(alpha = 0.24f),
+                                Color.Transparent,
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(horizontal = 28.dp, vertical = 32.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(imageVector = StreamFlixIcons.AddLink, contentDescription = null)
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(buttonLabel, style = MaterialTheme.typography.labelLarge)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        CrimsonBright.copy(alpha = 0.24f),
+                                        CrimsonDeep.copy(alpha = 0.36f)
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = emptyIcon,
+                            contentDescription = null,
+                            tint = CrimsonBright,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = PureWhite,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SilverText,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (!hasAnyCatalogItems) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                StreamFlixIcons.LiveTv to "Live TV",
+                                StreamFlixIcons.Movie to "Movies",
+                                StreamFlixIcons.Tv to "Series"
+                            ).forEach { (pillIcon, pillLabel) ->
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ElevatedCardSurface.copy(alpha = 0.85f),
+                                    border = BorderStroke(1.dp, GlassBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = pillIcon,
+                                            contentDescription = null,
+                                            tint = CrimsonBright,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = pillLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = SilverText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Button(
+                        onClick = onOpenPlaylists,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NetflixCrimson,
+                            contentColor = PureWhite
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("empty_add_m3u_button")
+                    ) {
+                        Icon(
+                            imageVector = StreamFlixIcons.AddLink,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(buttonLabel, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }

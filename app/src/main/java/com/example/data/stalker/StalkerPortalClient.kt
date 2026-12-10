@@ -561,34 +561,68 @@ class StalkerPortalClient {
         }
     }
 
-    fun syncCatalog(creds: StalkerCredentials, playlistId: Long): StalkerSyncResult {
+    fun syncCatalog(
+        creds: StalkerCredentials,
+        playlistId: Long,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): StalkerSyncResult {
+        onProgress(0.08f, "Authenticating MAG STB handshake & profile…", 0)
         val session = authenticate(creds, forceRefresh = true, includeLocalization = true)
         val baseHost = extractOrigin(session.endpointUrl)
         val allItems = mutableListOf<MediaItemEntity>()
 
         // 1. Live TV Genres & Channels (get_all_channels -> fallback to paginated get_ordered_list)
+        onProgress(0.18f, "Fetching Live TV categories…", 1)
         val liveGenres = fetchGenresMap(session, type = "itv", action = "get_genres")
-        allItems += fetchLiveChannels(session, playlistId, baseHost, liveGenres)
+        onProgress(0.24f, "Loading Live TV channels…", 1)
+        val liveItems = fetchLiveChannels(session, playlistId, baseHost, liveGenres) { frac, stage ->
+            onProgress(frac, stage, 1)
+        }
+        allItems += liveItems
+        onProgress(
+            0.44f,
+            if (liveItems.isNotEmpty()) "Loaded ${liveItems.size} Live TV channels" else "Checked Live TV channels",
+            1
+        )
 
         // 2. VOD Movies (handles portals that mix series inside VOD via is_series == 1, plus per-category fallback)
+        onProgress(0.47f, "Fetching VOD movie categories…", 2)
         val vodGenres = fetchGenresMap(session, type = "vod", action = "get_categories")
             .ifEmpty { fetchGenresMap(session, type = "vod", action = "get_genres") }
-        val vodAndMixedSeries = fetchVodItems(session, playlistId, baseHost, vodGenres, maxPages = 5)
+        val vodAndMixedSeries = fetchVodItems(session, playlistId, baseHost, vodGenres, maxPages = 5) { frac, stage ->
+            onProgress(frac, stage, 2)
+        }
         allItems += vodAndMixedSeries
+        val movieCount = vodAndMixedSeries.count { it.contentType == ContentType.MOVIE }
+        onProgress(
+            0.72f,
+            if (movieCount > 0) "Loaded $movieCount Movies" else "Checked VOD Movies catalog",
+            2
+        )
 
         // 3. Dedicated Series Catalog (deduplicated against any series already returned inside VOD)
+        onProgress(0.75f, "Fetching TV Series categories…", 3)
         val existingSeriesKeys = vodAndMixedSeries
             .filter { it.contentType == ContentType.SERIES }
             .mapTo(HashSet()) { it.stalkerMovieId.ifBlank { it.seriesName.lowercase() } }
         val seriesGenres = fetchGenresMap(session, type = "series", action = "get_categories")
             .ifEmpty { fetchGenresMap(session, type = "series", action = "get_genres") }
-        allItems += fetchSeriesCatalog(
+        val seriesItems = fetchSeriesCatalog(
             session = session,
             playlistId = playlistId,
             baseHost = baseHost,
             genres = seriesGenres,
             maxPages = 4,
             existingSeriesKeys = existingSeriesKeys
+        ) { frac, stage ->
+            onProgress(frac, stage, 3)
+        }
+        allItems += seriesItems
+        val totalSeriesCount = allItems.count { it.contentType == ContentType.SERIES }
+        onProgress(
+            0.92f,
+            "Synced ${liveItems.size} Live · $movieCount Movies · $totalSeriesCount Series",
+            3
         )
 
         if (allItems.isEmpty()) {
@@ -1073,7 +1107,8 @@ class StalkerPortalClient {
         session: StalkerSession,
         playlistId: Long,
         baseHost: String,
-        genres: Map<String, String>
+        genres: Map<String, String>,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
     ): List<MediaItemEntity> {
         val result = mutableListOf<MediaItemEntity>()
 
@@ -1088,6 +1123,7 @@ class StalkerPortalClient {
         // Fallback: paginated get_ordered_list (needed on portals that disable get_all_channels)
         if (result.isEmpty()) {
             for (page in 1..10) {
+                onProgress(0.24f + (page / 10f) * 0.18f, "Loading Live TV channels (page $page)…")
                 val beforeCount = result.size
                 runCatching {
                     val url =
@@ -1163,7 +1199,8 @@ class StalkerPortalClient {
         playlistId: Long,
         baseHost: String,
         genres: Map<String, String>,
-        maxPages: Int
+        maxPages: Int,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
     ): List<MediaItemEntity> {
         val result = mutableListOf<MediaItemEntity>()
         val seenIds = HashSet<String>()
@@ -1278,6 +1315,7 @@ class StalkerPortalClient {
             .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
             .map { it.key }
         for (catId in kannadaCatIds.take(4)) {
+            onProgress(0.50f, "Loading featured Movie categories…")
             for (page in 1..3) {
                 val (rawCount, pageItems) = fetchVodPageWithFallbacks(catId, page)
                 result += pageItems
@@ -1288,6 +1326,8 @@ class StalkerPortalClient {
         // Priority 2: Global recent VOD movies across all categories (tries "*" then "0")
         var globalCount = 0
         for (page in 1..maxPages) {
+            val pageFrac = 0.52f + (page.toFloat() / maxPages.coerceAtLeast(1)) * 0.14f
+            onProgress(pageFrac, "Loading Movies catalog (page $page/$maxPages)…")
             val (rawCount, pageItems) = fetchVodPageWithFallbacks("*", page)
             result += pageItems
             globalCount += pageItems.size
@@ -1295,6 +1335,8 @@ class StalkerPortalClient {
         }
         if (globalCount == 0) {
             for (page in 1..maxPages) {
+                val pageFrac = 0.54f + (page.toFloat() / maxPages.coerceAtLeast(1)) * 0.14f
+                onProgress(pageFrac, "Loading Movies catalog (page $page/$maxPages)…")
                 val (rawCount, pageItems) = fetchVodPageWithFallbacks("0", page)
                 result += pageItems
                 globalCount += pageItems.size
@@ -1308,7 +1350,10 @@ class StalkerPortalClient {
                 .filter { (id, title) -> id !in kannadaCatIds && !title.equals("All", ignoreCase = true) }
                 .sortedBy { (_, title) -> if (CatalogPriority.isKannadaGroup(title)) 0 else 1 }
                 .map { it.key }
-            for (catId in orderedCatIds.take(12)) {
+            val sampleCats = orderedCatIds.take(12)
+            for ((idx, catId) in sampleCats.withIndex()) {
+                val catFrac = 0.60f + ((idx + 1).toFloat() / sampleCats.size.coerceAtLeast(1)) * 0.11f
+                onProgress(catFrac, "Loading Movies (${idx + 1}/${sampleCats.size} categories)…")
                 for (page in 1..2) {
                     val (rawCount, pageItems) = fetchVodPageWithFallbacks(catId, page)
                     result += pageItems
@@ -1326,7 +1371,8 @@ class StalkerPortalClient {
         baseHost: String,
         genres: Map<String, String>,
         maxPages: Int,
-        existingSeriesKeys: MutableSet<String> = HashSet()
+        existingSeriesKeys: MutableSet<String> = HashSet(),
+        onProgress: (Float, String) -> Unit = { _, _ -> }
     ): List<MediaItemEntity> {
         val result = mutableListOf<MediaItemEntity>()
 
@@ -1412,6 +1458,7 @@ class StalkerPortalClient {
             .filter { (_, title) -> CatalogPriority.isKannadaGroup(title) }
             .map { it.key }
         for (catId in kannadaCatIds.take(3)) {
+            onProgress(0.77f, "Loading featured TV Series categories…")
             for (page in 1..2) {
                 val (rawCount, pageItems) = fetchSeriesPageWithFallbacks(catId, page)
                 result += pageItems
@@ -1422,6 +1469,8 @@ class StalkerPortalClient {
         // Priority 2: Global series list (tries "*" then "0")
         var globalCount = 0
         for (page in 1..maxPages) {
+            val pageFrac = 0.78f + (page.toFloat() / maxPages.coerceAtLeast(1)) * 0.10f
+            onProgress(pageFrac, "Loading TV Series catalog (page $page/$maxPages)…")
             val (rawCount, pageItems) = fetchSeriesPageWithFallbacks("*", page)
             result += pageItems
             globalCount += pageItems.size
@@ -1429,6 +1478,8 @@ class StalkerPortalClient {
         }
         if (globalCount == 0) {
             for (page in 1..maxPages) {
+                val pageFrac = 0.79f + (page.toFloat() / maxPages.coerceAtLeast(1)) * 0.10f
+                onProgress(pageFrac, "Loading TV Series catalog (page $page/$maxPages)…")
                 val (rawCount, pageItems) = fetchSeriesPageWithFallbacks("0", page)
                 result += pageItems
                 globalCount += pageItems.size
@@ -1442,7 +1493,10 @@ class StalkerPortalClient {
                 .filter { (id, title) -> id !in kannadaCatIds && !title.equals("All", ignoreCase = true) }
                 .sortedBy { (_, title) -> if (CatalogPriority.isKannadaGroup(title)) 0 else 1 }
                 .map { it.key }
-            for (catId in orderedCatIds.take(12)) {
+            val sampleCats = orderedCatIds.take(12)
+            for ((idx, catId) in sampleCats.withIndex()) {
+                val catFrac = 0.82f + ((idx + 1).toFloat() / sampleCats.size.coerceAtLeast(1)) * 0.09f
+                onProgress(catFrac, "Loading TV Series (${idx + 1}/${sampleCats.size} categories)…")
                 for (page in 1..2) {
                     val (rawCount, pageItems) = fetchSeriesPageWithFallbacks(catId, page)
                     result += pageItems

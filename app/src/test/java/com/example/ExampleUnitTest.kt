@@ -972,7 +972,40 @@ class ExampleUnitTest {
         )
         assertEquals(setOf("42:udaya tv hd"), remapped)
     }
+
+    @Test
+    fun sourceSyncProgress_advancesMonotonicallyAndClampsBounds() {
+        val initial = com.example.data.model.SourceSyncProgress.starting(
+            sourceName = "  Test Portal  ",
+            isMacPortal = true
+        )
+        assertEquals("Test Portal", initial.sourceName)
+        assertEquals(4, initial.percent)
+        assertEquals(5, initial.stepLabels.size)
+        assertEquals(0, initial.stepIndex)
+
+        val liveStage = initial.advanceTo(0.44f, "Loaded 420 Live TV channels", nextStepIndex = 1)
+        assertEquals(44, liveStage.percent)
+        assertEquals(1, liveStage.stepIndex)
+        assertEquals("Loaded 420 Live TV channels", liveStage.stageText)
+
+        // Attempting to regress fraction or step index must remain monotonic
+        val nonRegressing = liveStage.advanceTo(0.20f, "", nextStepIndex = 0)
+        assertEquals(44, nonRegressing.percent)
+        assertEquals(1, nonRegressing.stepIndex)
+        assertEquals("Loaded 420 Live TV channels", nonRegressing.stageText)
+
+        // Values above 1.0 or out-of-range step indices clamp cleanly
+        val done = nonRegressing.advanceTo(1.45f, "MAC portal synced!", nextStepIndex = 99)
+        assertEquals(100, done.percent)
+        assertEquals(4, done.stepIndex)
+
+        val m3u = com.example.data.model.SourceSyncProgress.starting("", isMacPortal = false)
+        assertEquals("M3U Playlist", m3u.sourceName)
+        assertEquals(3, m3u.stepLabels.size)
+    }
 }
+
 
 
 

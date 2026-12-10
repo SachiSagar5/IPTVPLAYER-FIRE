@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -47,19 +49,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.ui.components.ArtworkImage
+import com.example.ui.components.MacPortalProgressCard
 import com.example.ui.components.MediaPosterCard
+import com.example.ui.components.SearchResultsSkeleton
 import com.example.ui.components.StreamFlixIcons
+import com.example.ui.components.WatchlistGridSkeleton
 import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.theme.CharcoalSurface
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonDeep
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.HighCardSurface
 import com.example.ui.theme.LivePulseRed
 import com.example.ui.theme.MutedText
@@ -122,28 +134,42 @@ fun MyListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "MY LIST",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = PureWhite
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.verticalGradient(listOf(CrimsonBright, CrimsonDeep))
+                        )
                 )
-                Text(
-                    text = "Personalized watchlist for ${uiState.settings.profileName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText
-                )
+                Column {
+                    Text(
+                        text = "MY LIST",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = PureWhite
+                    )
+                    Text(
+                        text = "Personalized watchlist for ${uiState.settings.profileName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SilverText
+                    )
+                }
             }
             Surface(
-                color = ElevatedCardSurface,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, SubtleBorder)
+                color = GlassSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, GlassBorder)
             ) {
                 Text(
                     text = "${distinctWatchlist.size} Saved",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = PureWhite,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
@@ -183,33 +209,56 @@ fun MyListScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        if (distinctWatchlist.isEmpty()) {
+        if (!uiState.isCatalogLoaded) {
+            WatchlistGridSkeleton(modifier = Modifier.weight(1f))
+        } else if (distinctWatchlist.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
+                    .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = GlassSurface,
+                    border = BorderStroke(1.dp, GlassBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
                 ) {
-                    Icon(
-                        imageVector = StreamFlixIcons.BookmarkBorder,
-                        contentDescription = null,
-                        tint = MutedText,
-                        modifier = Modifier.size(56.dp)
-                    )
-                    Text(
-                        text = "Your Watchlist Is Empty",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = PureWhite
-                    )
-                    Text(
-                        text = "Tap + My List on any live channel, movie, or series to build your personal Netflix-style queue.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SilverText
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 30.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = NetflixCrimson.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.35f)),
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = CrimsonBright,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Your Watchlist Is Empty",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = PureWhite,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Tap + My List on any live channel, movie, or series to build your personal cinema queue.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SilverText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         } else {
@@ -299,12 +348,14 @@ fun SearchScreen(
         wasOverlayActive = isOverlayActive
     }
 
+    var isSearching by remember { mutableStateOf(true) }
     val results by produceState<List<MediaItemEntity>>(
         initialValue = emptyList(),
         uiState.allItems,
         uiState.searchQuery,
         uiState.searchTypeFilter
     ) {
+        isSearching = true
         val rawQuery = uiState.searchQuery.trim()
         if (rawQuery.isNotEmpty()) {
             delay(110L)
@@ -334,6 +385,7 @@ fun SearchScreen(
             }
             out
         }
+        isSearching = false
     }
 
     Column(
@@ -341,7 +393,7 @@ fun SearchScreen(
             .fillMaxSize()
             .padding(top = 12.dp)
     ) {
-        // Netflix Search Input Bar
+        // Frosted Glass Search Input Bar
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = onQueryChange,
@@ -354,7 +406,7 @@ fun SearchScreen(
                 )
             },
             leadingIcon = {
-                Icon(imageVector = Icons.Filled.Search, contentDescription = null, tint = SilverText)
+                Icon(imageVector = Icons.Filled.Search, contentDescription = null, tint = CrimsonBright)
             },
             trailingIcon = {
                 if (uiState.searchQuery.isNotEmpty()) {
@@ -364,12 +416,12 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = ElevatedCardSurface,
-                unfocusedContainerColor = CharcoalSurface,
-                focusedBorderColor = PureWhite,
-                unfocusedBorderColor = SubtleBorder,
+                unfocusedContainerColor = GlassSurface,
+                focusedBorderColor = CrimsonBright,
+                unfocusedBorderColor = GlassBorder,
                 focusedTextColor = PureWhite,
                 unfocusedTextColor = PureWhite,
                 cursorColor = NetflixCrimson
@@ -415,18 +467,35 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        val activeSyncProgress = uiState.sourceSyncProgress
+        if (uiState.isImportingPlaylist && activeSyncProgress != null) {
+            MacPortalProgressCard(
+                progress = activeSyncProgress,
+                compact = true,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
         Text(
-            text = if (uiState.searchQuery.isBlank()) "Top Picks & Trending Streams" else "${results.size} Results",
+            text = when {
+                !uiState.isCatalogLoaded || isSearching -> "Searching catalog…"
+                uiState.searchQuery.isBlank() -> "Top Picks & Trending Streams"
+                else -> "${results.size} Results"
+            },
             style = MaterialTheme.typography.titleMedium,
             color = SilverText,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
         )
 
-        LazyColumn(
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 110.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        if (!uiState.isCatalogLoaded || isSearching) {
+            SearchResultsSkeleton(modifier = Modifier.weight(1f))
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 110.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
             items(
                 items = results,
                 key = { "search_${it.id}" },
@@ -447,9 +516,12 @@ fun SearchScreen(
                         lastNavigatedKey = rowKey
                         onMediaClick(item)
                     },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (rowFocused) HighCardSurface else CharcoalSurface,
-                    border = BorderStroke(if (rowFocused) 2.dp else 1.dp, if (rowFocused) PureWhite else SubtleBorder),
+                    shape = RoundedCornerShape(13.dp),
+                    color = if (rowFocused) HighCardSurface else GlassSurface,
+                    border = BorderStroke(
+                        if (rowFocused) 2.dp else 1.dp,
+                        if (rowFocused) PureWhite else GlassBorder
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(rowRequester)
@@ -533,9 +605,9 @@ fun SearchScreen(
                                 lastNavigatedKey = rowKey
                                 onPlayClick(item)
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            color = HighCardSurface,
-                            border = BorderStroke(1.dp, if (locked) NetflixCrimson else SubtleBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (locked) NetflixCrimson.copy(alpha = 0.22f) else NetflixCrimson.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, if (locked) NetflixCrimson else CrimsonBright.copy(alpha = 0.55f)),
                             modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -549,6 +621,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
         }
     }
 }

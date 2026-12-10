@@ -91,7 +91,11 @@ class IptvRepository(
         }
     }
 
-    suspend fun importPlaylistFromUrl(name: String, rawUrl: String): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun importPlaylistFromUrl(
+        name: String,
+        rawUrl: String,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = rawUrl.trim()
             require(
@@ -101,11 +105,13 @@ class IptvRepository(
                 "Please enter a valid http:// or https:// M3U playlist URL."
             }
 
+            onProgress(0.18f, "Downloading M3U playlist…", 0)
             val m3uBody = downloadM3u(cleanUrl)
             val displayName = name.trim().ifEmpty {
                 Uri.parse(cleanUrl).host?.removePrefix("www.") ?: "Custom M3U Playlist"
             }
 
+            onProgress(0.55f, "Parsing channels, movies & series…", 1)
             val playlistId = dao.insertPlaylist(
                 PlaylistEntity(
                     name = displayName,
@@ -120,7 +126,9 @@ class IptvRepository(
                 dao.deletePlaylist(playlistId)
                 throw IllegalArgumentException("No playable channels or streams were found in this M3U link.")
             }
+            onProgress(0.88f, "Saving ${parsed.size} streams to library…", 2)
             dao.replacePlaylistItems(playlistId, parsed)
+            onProgress(1.0f, "Playlist ready!", 2)
             parsed.size
         }
     }
@@ -131,7 +139,8 @@ class IptvRepository(
         rawMacAddress: String,
         serialNumber: String = "",
         deviceId1: String = "",
-        deviceId2: String = ""
+        deviceId2: String = "",
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
     ): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = portalUrl.trim()
@@ -149,6 +158,7 @@ class IptvRepository(
                 "$host (MAG)"
             }
 
+            onProgress(0.05f, "Preparing MAG portal connection…", 0)
             val playlistId = dao.insertPlaylist(
                 PlaylistEntity(
                     name = displayName,
@@ -171,9 +181,11 @@ class IptvRepository(
                     deviceId1 = cleanDev1,
                     deviceId2 = cleanDev2
                 )
-                val syncResult = stalkerClient.syncCatalog(creds, playlistId)
+                val syncResult = stalkerClient.syncCatalog(creds, playlistId, onProgress)
+                onProgress(0.95f, "Saving ${syncResult.items.size} streams to library…", 4)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
+                onProgress(1.0f, "MAC portal synced!", 4)
                 CatalogSyncSummary(
                     totalCount = syncResult.items.size,
                     liveCount = syncResult.liveCount,
@@ -279,11 +291,16 @@ class IptvRepository(
             }
         }
 
-    suspend fun importPlaylistFromRawText(name: String, rawText: String): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun importPlaylistFromRawText(
+        name: String,
+        rawText: String,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = rawText.trim()
             require(trimmed.isNotEmpty()) { "Please paste M3U playlist content." }
             val displayName = name.trim().ifEmpty { "Pasted M3U Playlist" }
+            onProgress(0.35f, "Parsing pasted M3U content…", 1)
             val playlistId = dao.insertPlaylist(
                 PlaylistEntity(
                     name = displayName,
@@ -298,14 +315,21 @@ class IptvRepository(
                 dao.deletePlaylist(playlistId)
                 throw IllegalArgumentException("No valid stream URLs found in the pasted M3U text.")
             }
+            onProgress(0.86f, "Saving ${parsed.size} streams to library…", 2)
             dao.replacePlaylistItems(playlistId, parsed)
+            onProgress(1.0f, "Playlist ready!", 2)
             parsed.size
         }
     }
 
-    suspend fun importPlaylistFromUri(uri: Uri, fallbackName: String = "Local M3U File"): Result<Int> =
+    suspend fun importPlaylistFromUri(
+        uri: Uri,
+        fallbackName: String = "Local M3U File",
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
+                onProgress(0.20f, "Reading M3U file…", 0)
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: throw IOException("Could not read the selected M3U file.")
                 val displayName = uri.lastPathSegment
@@ -314,6 +338,7 @@ class IptvRepository(
                     ?.takeIf { it.isNotBlank() }
                     ?: fallbackName
 
+                onProgress(0.55f, "Parsing channels, movies & series…", 1)
                 val playlistId = dao.insertPlaylist(
                     PlaylistEntity(
                         name = displayName,
@@ -328,20 +353,27 @@ class IptvRepository(
                     dao.deletePlaylist(playlistId)
                     throw IllegalArgumentException("No valid streams were found in the selected file.")
                 }
+                onProgress(0.88f, "Saving ${parsed.size} streams to library…", 2)
                 dao.replacePlaylistItems(playlistId, parsed)
+                onProgress(1.0f, "Playlist ready!", 2)
                 parsed.size
             }
         }
 
-    suspend fun refreshPlaylist(playlistId: Long): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
+    suspend fun refreshPlaylist(
+        playlistId: Long,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val playlist = dao.getPlaylistById(playlistId)
                 ?: throw IllegalStateException("Playlist not found.")
 
             if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL) {
-                val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId)
+                val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId, onProgress)
+                onProgress(0.95f, "Saving ${syncResult.items.size} streams to library…", 4)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
                 dao.replacePlaylistItems(playlistId, syncResult.items)
+                onProgress(1.0f, "MAC portal refreshed!", 4)
                 return@runCatching CatalogSyncSummary(
                     totalCount = syncResult.items.size,
                     liveCount = syncResult.liveCount,
@@ -350,15 +382,19 @@ class IptvRepository(
                 )
             }
 
+            onProgress(0.22f, "Downloading updated M3U playlist…", 0)
             val body = when {
                 playlist.isBuiltIn -> StarterCatalogM3u.SAMPLE_M3U_CONTENT
                 playlist.sourceUrl.startsWith("http://", ignoreCase = true) ||
                     playlist.sourceUrl.startsWith("https://", ignoreCase = true) -> downloadM3u(playlist.sourceUrl)
                 else -> throw IllegalArgumentException("Only remote M3U, Stalker Portal, or built-in playlists can be refreshed.")
             }
+            onProgress(0.60f, "Parsing updated streams…", 1)
             val parsed = M3uParser.parse(body, playlistId)
             require(parsed.isNotEmpty()) { "Refreshed playlist contained 0 streams." }
+            onProgress(0.88f, "Saving ${parsed.size} streams to library…", 2)
             dao.replacePlaylistItems(playlistId, parsed)
+            onProgress(1.0f, "Playlist refreshed!", 2)
             CatalogSyncSummary.fromItems(parsed)
         }
     }
