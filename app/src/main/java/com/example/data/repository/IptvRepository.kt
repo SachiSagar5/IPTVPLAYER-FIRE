@@ -143,7 +143,7 @@ class IptvRepository(
         onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
     ): Result<CatalogSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanUrl = portalUrl.trim()
+            val cleanUrl = StalkerPortalClient.sanitizePortalUrl(portalUrl)
             val normalizedMac = StalkerPortalClient.normalizeMac(rawMacAddress)
             require(StalkerPortalClient.isValidMac(normalizedMac)) {
                 "Please enter a valid MAC address (e.g., 00:1A:79:12:34:56)."
@@ -184,6 +184,9 @@ class IptvRepository(
                 val syncResult = stalkerClient.syncCatalog(creds, playlistId, onProgress)
                 onProgress(0.95f, "Saving ${syncResult.items.size} streams to library…", 4)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
+                if (syncResult.usedAutoDerivedIdentity) {
+                    dao.updatePlaylistDeviceIdentity(playlistId, "", "", "")
+                }
                 dao.replacePlaylistItems(playlistId, syncResult.items)
                 onProgress(1.0f, "MAC portal synced!", 4)
                 CatalogSyncSummary(
@@ -372,6 +375,9 @@ class IptvRepository(
                 val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId, onProgress)
                 onProgress(0.95f, "Saving ${syncResult.items.size} streams to library…", 4)
                 dao.updatePlaylistEndpoint(playlistId, syncResult.endpointUrl)
+                if (syncResult.usedAutoDerivedIdentity) {
+                    dao.updatePlaylistDeviceIdentity(playlistId, "", "", "")
+                }
                 dao.replacePlaylistItems(playlistId, syncResult.items)
                 onProgress(1.0f, "MAC portal refreshed!", 4)
                 return@runCatching CatalogSyncSummary(

@@ -59,6 +59,14 @@ interface StreamFlixDao {
     @Query("UPDATE playlists SET portalEndpoint = :endpoint WHERE id = :playlistId")
     suspend fun updatePlaylistEndpoint(playlistId: Long, endpoint: String)
 
+    @Query("UPDATE playlists SET serialNumber = :serialNumber, deviceId1 = :deviceId1, deviceId2 = :deviceId2 WHERE id = :playlistId")
+    suspend fun updatePlaylistDeviceIdentity(
+        playlistId: Long,
+        serialNumber: String,
+        deviceId1: String,
+        deviceId2: String
+    )
+
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
 

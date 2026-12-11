@@ -32,7 +32,13 @@ data class StalkerCredentials(
     val deviceId1: String = "",
     val deviceId2: String = "",
     val knownEndpoint: String = ""
-)
+) {
+    val hasCustomDeviceIdentity: Boolean
+        get() = serialNumber.isNotBlank() || deviceId1.isNotBlank() || deviceId2.isNotBlank()
+
+    fun withoutCustomDeviceIdentity(): StalkerCredentials =
+        copy(serialNumber = "", deviceId1 = "", deviceId2 = "")
+}
 
 data class StalkerSession(
     val endpointUrl: String,
@@ -49,7 +55,8 @@ data class StalkerSession(
 
 data class StalkerSyncResult(
     val endpointUrl: String,
-    val items: List<MediaItemEntity>
+    val items: List<MediaItemEntity>,
+    val usedAutoDerivedIdentity: Boolean = false
 ) {
     val liveCount: Int get() = items.count { it.contentType == ContentType.LIVE_TV }
     val movieCount: Int get() = items.count { it.contentType == ContentType.MOVIE }
@@ -107,17 +114,91 @@ class StalkerPortalClient {
             "ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.1.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566"
 
         private val macRegex = Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+        private val invisibleUrlCharsRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]""")
+        private val trailingIndexRegex = Regex("""/index\.(?:html?|php)$""", RegexOption.IGNORE_CASE)
+        private val trailingPortalCSuffixRegex = Regex("""/c$""", RegexOption.IGNORE_CASE)
 
         fun isValidMac(mac: String): Boolean = macRegex.matches(mac.trim())
 
         fun normalizeMac(raw: String): String {
-            val cleaned = raw.trim().uppercase().replace("-", ":")
+            val cleaned = invisibleUrlCharsRegex.replace(raw, "")
+                .replace('\u00A0', ' ')
+                .replace('\uFF1A', ':')
+                .trim()
+                .uppercase()
+                .replace("-", ":")
+                .replace(".", ":")
+                .replace(Regex("\\s+"), "")
             if (isValidMac(cleaned)) return cleaned
             val hexOnly = cleaned.filter { it in '0'..'9' || it in 'A'..'F' }
             if (hexOnly.length == 12) {
                 return hexOnly.chunked(2).joinToString(":")
             }
             return cleaned
+        }
+
+        /**
+         * Cleans invisible Unicode/BiDi chars, markdown wrappers, fragments, and trailing
+         * `/index.html` or query noise from a Stalker portal URL so Auto-Detect and manual
+         * entries resolve identically.
+         */
+        fun sanitizePortalUrl(raw: String): String {
+            var cleaned = invisibleUrlCharsRegex.replace(raw, "")
+                .replace('\u00A0', ' ')
+                .trim()
+                .trim('"', '\'', '`', '*', '_', '~', '<', '>', '|', ' ', ',')
+            if (cleaned.isBlank()) return ""
+
+            // Normalize uppercase scheme (HTTP:// -> http://)
+            if (cleaned.startsWith("http://", ignoreCase = true)) {
+                cleaned = "http://" + cleaned.substring(7)
+            } else if (cleaned.startsWith("https://", ignoreCase = true)) {
+                cleaned = "https://" + cleaned.substring(8)
+            }
+
+            // Drop hash fragment
+            val hashIdx = cleaned.indexOf('#')
+            if (hashIdx != -1) {
+                cleaned = cleaned.substring(0, hashIdx)
+            }
+
+            // For non-PHP portal base URLs (e.g. http://host:80/c/?mac=...), strip query string and /index.html
+            val beforeQuery = cleaned.substringBefore('?')
+            if (!beforeQuery.endsWith(".php", ignoreCase = true)) {
+                cleaned = trailingIndexRegex.replace(beforeQuery.trimEnd('/'), "")
+                cleaned = trailingPortalCSuffixRegex.replace(cleaned, "/c")
+            }
+
+            return cleaned.trim().trimEnd('/')
+        }
+
+        fun buildCandidateEndpointsList(portalUrl: String, knownEndpoint: String = ""): List<String> {
+            val cleanPortal = sanitizePortalUrl(portalUrl)
+            val list = linkedSetOf<String>()
+            if (knownEndpoint.isNotBlank()) list.add(sanitizePortalUrl(knownEndpoint))
+            if (cleanPortal.isBlank()) return list.toList()
+            if (cleanPortal.endsWith(".php", ignoreCase = true)) {
+                list.add(cleanPortal)
+            } else {
+                val base = trailingPortalCSuffixRegex.replace(cleanPortal, "").trimEnd('/')
+                list.add("$base/server/load.php")
+                list.add("$base/portal.php")
+                list.add("$base/stalker_portal/server/load.php")
+                list.add("$cleanPortal/portal.php")
+
+                // Origin-level fallbacks if portal URL included an extra subpath
+                val protoIdx = base.indexOf("://")
+                if (protoIdx != -1) {
+                    val slashIdx = base.indexOf('/', protoIdx + 3)
+                    if (slashIdx != -1) {
+                        val origin = base.substring(0, slashIdx)
+                        list.add("$origin/server/load.php")
+                        list.add("$origin/portal.php")
+                        list.add("$origin/stalker_portal/server/load.php")
+                    }
+                }
+            }
+            return list.toList()
         }
 
         /**
@@ -407,12 +488,36 @@ class StalkerPortalClient {
         forceRefresh: Boolean = false,
         includeLocalization: Boolean = false
     ): StalkerSession {
+        return try {
+            authenticateInternal(creds, forceRefresh, includeLocalization)
+        } catch (primaryError: Throwable) {
+            if (creds.hasCustomDeviceIdentity) {
+                try {
+                    authenticateInternal(
+                        creds = creds.withoutCustomDeviceIdentity(),
+                        forceRefresh = true,
+                        includeLocalization = includeLocalization
+                    )
+                } catch (_: Throwable) {
+                    throw primaryError
+                }
+            } else {
+                throw primaryError
+            }
+        }
+    }
+
+    private fun authenticateInternal(
+        creds: StalkerCredentials,
+        forceRefresh: Boolean = false,
+        includeLocalization: Boolean = false
+    ): StalkerSession {
         val mac = normalizeMac(creds.macAddress)
         require(isValidMac(mac)) {
             "Invalid MAC address format. Expected format: 00:1A:79:XX:XX:XX"
         }
 
-        val cleanPortal = creds.portalUrl.trim().trimEnd('/')
+        val cleanPortal = sanitizePortalUrl(creds.portalUrl)
         require(
             cleanPortal.startsWith("http://", ignoreCase = true) ||
                 cleanPortal.startsWith("https://", ignoreCase = true)
@@ -566,8 +671,40 @@ class StalkerPortalClient {
         playlistId: Long,
         onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
     ): StalkerSyncResult {
+        return try {
+            syncCatalogOnce(
+                creds = creds,
+                playlistId = playlistId,
+                usedAutoDerivedIdentity = false,
+                onProgress = onProgress
+            )
+        } catch (primaryError: Throwable) {
+            if (creds.hasCustomDeviceIdentity) {
+                onProgress(0.10f, "Retrying with MAC-derived device ID…", 0)
+                try {
+                    syncCatalogOnce(
+                        creds = creds.withoutCustomDeviceIdentity(),
+                        playlistId = playlistId,
+                        usedAutoDerivedIdentity = true,
+                        onProgress = onProgress
+                    )
+                } catch (_: Throwable) {
+                    throw primaryError
+                }
+            } else {
+                throw primaryError
+            }
+        }
+    }
+
+    private fun syncCatalogOnce(
+        creds: StalkerCredentials,
+        playlistId: Long,
+        usedAutoDerivedIdentity: Boolean,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit
+    ): StalkerSyncResult {
         onProgress(0.08f, "Authenticating MAG STB handshake & profile…", 0)
-        val session = authenticate(creds, forceRefresh = true, includeLocalization = true)
+        val session = authenticateInternal(creds, forceRefresh = true, includeLocalization = true)
         val baseHost = extractOrigin(session.endpointUrl)
         val allItems = mutableListOf<MediaItemEntity>()
 
@@ -633,7 +770,8 @@ class StalkerPortalClient {
 
         return StalkerSyncResult(
             endpointUrl = session.endpointUrl,
-            items = allItems
+            items = allItems,
+            usedAutoDerivedIdentity = usedAutoDerivedIdentity
         )
     }
 
@@ -1573,20 +1711,8 @@ class StalkerPortalClient {
         return if (slashIdx == -1) url else url.substring(0, slashIdx)
     }
 
-    private fun buildCandidateEndpoints(cleanPortal: String, knownEndpoint: String): List<String> {
-        val list = linkedSetOf<String>()
-        if (knownEndpoint.isNotBlank()) list.add(knownEndpoint)
-        if (cleanPortal.endsWith(".php", ignoreCase = true)) {
-            list.add(cleanPortal)
-        } else {
-            val base = cleanPortal.removeSuffix("/c")
-            list.add("$base/server/load.php")
-            list.add("$base/portal.php")
-            list.add("$base/stalker_portal/server/load.php")
-            list.add("$cleanPortal/portal.php")
-        }
-        return list.toList()
-    }
+    private fun buildCandidateEndpoints(cleanPortal: String, knownEndpoint: String): List<String> =
+        buildCandidateEndpointsList(cleanPortal, knownEndpoint)
 
     private fun executeAuthedGet(
         url: String,

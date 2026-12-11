@@ -51,76 +51,103 @@ sealed interface DetectedCredentials {
  */
 object CredentialAutoDetector {
 
-    private val fullUrlRegex = Regex("""https?://[^\s<>"'`)\]]+""", RegexOption.IGNORE_CASE)
+    private val invisibleUnicodeRegex = Regex("""[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]""")
+
+    private val fullUrlRegex = Regex("""https?://[^\s<>"'`)\]*|]+""", RegexOption.IGNORE_CASE)
 
     // Matches scheme-less domain:port/path or domain/path after a URL/Portal/Host label
     private val labeledHostRegex = Regex(
-        """(?im)(?:portal|server|host|url|link|address|dns|stalker|mag)[^\n:=]{0,20}[:=]\s*([^\s<>"'`)\]]+)"""
+        """(?im)(?:portal|server|host|url|link|address|dns|stalker|mag)[^\n:=➤➔»\-]{0,20}[:=\-–—➤➔»][ \t"'`*]*([^\s<>"'`)\]*|]+)"""
     )
 
-    // Standard colon or hyphen separated MAC address (e.g. 00:1A:79:AB:CD:EF or 00-1a-79-ab-cd-ef)
-    private val separatedMacRegex = Regex("""\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b""")
+    // Standard colon or hyphen separated MAC address (also tolerates spaces around colons/hyphens).
+    // Uses full alphanumeric boundaries so "MAC: 00:1A:79:..." never matches "AC:" from the word "MAC"!
+    private val separatedMacRegex = Regex(
+        """(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}[ \t]*[:\-][ \t]*){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])"""
+    )
+
+    // Dotted 6-octet MAC address (e.g. 00.1A.79.80.E5.14)
+    private val dottedMacRegex = Regex(
+        """(?<![A-Za-z0-9])(?:[0-9A-Fa-f]{2}\.){5}[0-9A-Fa-f]{2}(?![A-Za-z0-9])"""
+    )
 
     // Bare 12-hex MAC explicitly following a MAC label (e.g. MAC: 001A79ABCDEF)
     private val labeledCompactMacRegex = Regex(
-        """(?im)\bmac(?:[_\s.-]*(?:address|addr|id))?["'`*\s]*(?:[:=\-–—>|➤➔»]|->|=>|\n|\s+)["'`*\s]*([0-9A-Fa-f]{12})\b"""
+        """(?im)\bmac(?:[_\t .-]*(?:address|addr|id))?["'`* \t]*(?:[:=\-–—>|➤➔»]|->|=>|\r?\n[ \t]*|[ \t]+)["'`* \t]*([0-9A-Fa-f]{12})\b"""
+    )
+
+    // Glued MAC / label tail inside a captured URL (e.g. http://host:80/c/MAC:00:1A:79:...)
+    // Requires an actual 6-octet MAC address so domains containing "mac" (e.g. tv.macserver.com) are never stripped.
+    private val gluedMacInUrlRegex = Regex(
+        """(?i)(?:(?<![A-Za-z0-9])mac(?:[_\s.-]*(?:address|addr))?[:=\-\s]*)?(?<![A-Za-z0-9])(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}(?![A-Za-z0-9]).*$"""
     )
 
     private val nameRegex = Regex(
-        """(?im)^[^a-zA-Z0-9\n]*(?:portal\s*name|playlist\s*name|server\s*name|provider|name|title)["'`*\s]*[:=\-➤➔»]+["'`*\s]*(.+)$"""
+        """(?im)^[^a-zA-Z0-9\n]*(?:portal[ \t]*name|playlist[ \t]*name|server[ \t]*name|provider|name|title)["'`* \t]*[:=\-➤➔»]+["'`* \t]*(.+)$"""
     )
 
-    // Flexible separator between key and value (handles :, =, -, arrows, emojis, markdown, JSON quotes, or single newline)
-    private const val SEP = """["'`*\s]*(?:[:=\-–—|•➤➔➜»👉]+|->|=>|(?:\r?\n[ \t]*))["'`*\s]*"""
+    // Inline separator on the SAME line (horizontal whitespace only — never bleeds across an empty value to the next line!)
+    private const val INLINE_SEP = """["'`* \t]*(?:[:=\-–—|•➤➔➜»👉]+|->|=>)["'`* \t]*"""
+
+    // Multiline separator ONLY when the label is alone on its line (with optional trailing `:`/`=`) and the value is alone on the next line (no `:`/`=` on next line)
+    private const val NEXT_LINE_SEP = """["'`* \t]*[:=]?[ \t"'`*]*\r?\n[ \t"'`*]*"""
+
+    private const val SAFE_SEP = """(?:$INLINE_SEP|$NEXT_LINE_SEP)"""
 
     // Serial Number: SN, S/N, S.N., Serial, Serial Number, Serial_Number, Serial No., STB SN, Box SN
     private val serialRegex = Regex(
-        """(?im)(?:\b(?:stb|mag|box)[_\s.-]*)?(?:\bserial(?:[_\s.-]*(?:number|no\.?|num|#))?|\bs[./]n\.?|\bsn#?)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{5,39})\b"""
+        """(?im)(?:\b(?:stb|mag|box)[_ \t.-]*)?(?:\bserial(?:[_ \t.-]*(?:number|no\.?|num|#))?|\bs[./]n\.?|\bsn#?)$SAFE_SEP([A-Za-z0-9][A-Za-z0-9\-_]{5,39})(?![ \t]*[:=])\b"""
     )
 
     // Space-separated single-line SN fallback (e.g. "SN 3CD783AD56872")
     private val serialSpaceRegex = Regex(
-        """(?im)(?:\bserial[_\s.-]*(?:number|no\.?)?|\bs/n|\bsn)\s+([A-Fa-f0-9]{8,24})\b"""
+        """(?im)(?:\bserial[_ \t.-]*(?:number|no\.?)?|\bs/n|\bsn)[ \t]+([A-Fa-f0-9]{8,24})\b"""
     )
 
     // Device ID 1: Device ID 1, Device_Id1, DeviceID1, Dev ID 1, Device #1, Device 1, DID1, ID 1, ID1
     private val deviceId1Regex = Regex(
-        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*1|\bdid[_\s.#-]*1|\bid[_\s.#-]*1)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_ \t.-]*id)?[_ \t.#-]*1|\bdid[_ \t.#-]*1|\bid[_ \t.#-]*1)$SAFE_SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})(?![ \t]*[:=])\b"""
     )
 
     // Device ID 2: Device ID 2, Device_Id2, DeviceID2, Dev ID 2, Device #2, Device 2, DID2, ID 2, ID2
     private val deviceId2Regex = Regex(
-        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*2|\bdid[_\s.#-]*2|\bid[_\s.#-]*2)$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_ \t.-]*id)?[_ \t.#-]*2|\bdid[_ \t.#-]*2|\bid[_ \t.#-]*2)$SAFE_SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})(?![ \t]*[:=])\b"""
     )
 
     // Generic Device ID (without 1/2 suffix): Device ID, Device_Id, DeviceId, Dev ID, DevID, DID, HWID
     private val genericDeviceIdRegex = Regex(
-        """(?im)(?:\b(?:device|dev)[_\s.-]*id|\bdid|\bhwid|\bhardware[_\s.-]*id)(?![_\s.#-]*[12])$SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})\b"""
+        """(?im)(?:\b(?:device|dev)[_ \t.-]*id|\bdid|\bhwid|\bhardware[_ \t.-]*id)(?![_ \t.#-]*[12])$SAFE_SEP([A-Za-z0-9][A-Za-z0-9\-_]{7,127})(?![ \t]*[:=])\b"""
     )
 
     // Space-separated single-line Device ID fallback (e.g. "Device ID 1 4F8A9C...")
     private val deviceId1SpaceRegex = Regex(
-        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*1|\bdid1|\bid1)\s+([A-Fa-f0-9]{16,128})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_ \t.-]*id)?[_ \t.#-]*1|\bdid1|\bid1)[ \t]+([A-Fa-f0-9]{16,128})\b"""
     )
     private val deviceId2SpaceRegex = Regex(
-        """(?im)(?:\b(?:device|dev)(?:[_\s.-]*id)?[_\s.#-]*2|\bdid2|\bid2)\s+([A-Fa-f0-9]{16,128})\b"""
+        """(?im)(?:\b(?:device|dev)(?:[_ \t.-]*id)?[_ \t.#-]*2|\bdid2|\bid2)[ \t]+([A-Fa-f0-9]{16,128})\b"""
     )
     private val genericDeviceIdSpaceRegex = Regex(
-        """(?im)(?:\b(?:device|dev)[_\s.-]*id|\bdid)(?![_\s.#-]*[12])\s+([A-Fa-f0-9]{16,128})\b"""
+        """(?im)(?:\b(?:device|dev)[_ \t.-]*id|\bdid)(?![_ \t.#-]*[12])[ \t]+([A-Fa-f0-9]{16,128})\b"""
     )
 
-    // Standalone 32-char or 64-char hex token (standard SHA-256 MAG Device ID format)
-    private val standaloneLongHexRegex = Regex("""(?<![A-Za-z0-9/=&?._-])([0-9A-Fa-f]{32,64})(?![A-Za-z0-9/=&?._-])""")
+    // Standalone 32-char or 64-char hex token on its own line (standard SHA-256 MAG Device ID format)
+    private val standaloneLongHexLineRegex = Regex("""(?m)^[ \t"'`*]*([0-9A-Fa-f]{32,64})[ \t"'`*,;]*$""")
 
-    // Standalone 12-16 char MAG hex serial (must contain both letters and digits)
-    private val standaloneMagSerialRegex = Regex("""(?<![A-Za-z0-9:/=&?._-])([0-9A-Fa-f]{12,16})(?![A-Za-z0-9:/=&?._-])""")
+    // Standalone 12-16 char MAG hex serial on its own line (must contain both hex letters and digits)
+    private val standaloneMagSerialLineRegex = Regex("""(?m)^[ \t"'`*]*([0-9A-Fa-f]{12,16})[ \t"'`*,;]*$""")
+
+    // Date patterns (e.g. 2027-01-15, 15-01-2027, 2026_12_31) that must NEVER be mistaken for SN or Device ID
+    private val dateLikeRegex = Regex("""^(?:\d{4}[-_]\d{1,2}[-_]\d{1,2}|\d{1,2}[-_]\d{1,2}[-_]\d{2,4})$""")
+
+    // Hyphenated MAC (e.g. 00-1A-79-80-E5-14) that must NEVER be mistaken for SN or Device ID
+    private val hyphenMacLikeRegex = Regex("""^(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$""")
 
     private val usernameRegex = Regex(
-        """(?im)(?:username|user(?:\s*name)?|login|u/n)["'`*\s]*[:=\-➤➔»]+["'`*\s]*([^\s,;'"`]+)"""
+        """(?im)(?:username|user(?:[ \t]*name)?|login|u/n)["'`* \t]*[:=\-➤➔»]+["'`* \t]*([^\s,;'"`]+)"""
     )
 
     private val passwordRegex = Regex(
-        """(?im)(?:password|pass(?:word)?|pwd|p/w)["'`*\s]*[:=\-➤➔»]+["'`*\s]*([^\s,;'"`]+)"""
+        """(?im)(?:password|pass(?:word)?|pwd|p/w)["'`* \t]*[:=\-➤➔»]+["'`* \t]*([^\s,;'"`]+)"""
     )
 
     private val stalkerPathHints = listOf(
@@ -144,13 +171,36 @@ object CredentialAutoDetector {
         "playlist"
     )
 
-    private val reservedNonCredentialWords = setOf(
-        "NUMBER", "ADDRESS", "PORTAL", "STALKER", "DEVICE", "SERIAL",
-        "ACTIVE", "EXPIRED", "UNLIMITED", "DEFAULT", "AUTO", "NONE", "NULL", "TRUE", "FALSE"
+    private val socialOrPromoHosts = setOf(
+        "t.me", "telegram.me", "telegram.org",
+        "wa.me", "whatsapp.com", "chat.whatsapp.com",
+        "discord.gg", "discord.com",
+        "youtube.com", "youtu.be",
+        "facebook.com", "fb.com", "instagram.com",
+        "twitter.com", "x.com", "tiktok.com",
+        "google.com", "play.google.com"
     )
 
+    private val reservedNonCredentialWords = setOf(
+        "NUMBER", "ADDRESS", "PORTAL", "STALKER", "DEVICE", "SERIAL",
+        "ACTIVE", "EXPIRED", "EXPIRES", "EXPIRY", "EXPIRE", "VALID",
+        "UNLIMITED", "DEFAULT", "AUTO", "NONE", "NULL", "TRUE", "FALSE",
+        "ONLINE", "OFFLINE", "STATUS", "CONNECTIONS", "TIMEZONE", "CHANNEL", "CHANNELS"
+    )
+
+    /**
+     * Strips invisible Unicode / zero-width / BiDi formatting characters commonly injected by
+     * WhatsApp, Telegram, and web clipboards, and normalizes non-breaking spaces and full-width colons.
+     */
+    fun sanitizeInputText(rawInput: String): String {
+        return invisibleUnicodeRegex.replace(rawInput, "")
+            .replace('\u00A0', ' ')
+            .replace('\uFF1A', ':')
+            .trim()
+    }
+
     fun detect(rawInput: String): DetectedCredentials {
-        val text = rawInput.trim()
+        val text = sanitizeInputText(rawInput)
         if (text.isBlank()) {
             return DetectedCredentials.Incomplete(
                 hint = "Paste an M3U link, Xtream login, or Stalker Portal URL & MAC address."
@@ -171,7 +221,7 @@ object CredentialAutoDetector {
             )
         }
 
-        // 2. Extract URLs (full http/https URLs + labeled scheme-less hosts)
+        // 2. Extract URLs (BOTH explicit http/https URLs AND labeled scheme-less hosts so promo links never hide the portal!)
         val urls = extractUrls(text)
 
         // 3. Extract MAC address (prioritize MAG 00:1A:79 prefix if multiple MACs exist)
@@ -182,7 +232,7 @@ object CredentialAutoDetector {
         val textWithoutUrls = fullUrlRegex.replace(text, " ")
         val compactMacHex = macAddress?.replace(":", "").orEmpty()
 
-        val (dev1, dev2) = extractDeviceIds(textWithoutUrls, text)
+        val (dev1, dev2) = extractDeviceIds(textWithoutUrls, text, compactMacHex)
         val serialNumber = extractSerialNumber(
             textWithoutUrls = textWithoutUrls,
             fullText = text,
@@ -194,7 +244,7 @@ object CredentialAutoDetector {
 
         // 5. MAC + URL -> Stalker / MAG Portal
         if (macAddress != null && urls.isNotEmpty()) {
-            val portalUrl = pickBestStalkerUrl(urls)
+            val portalUrl = pickBestStalkerUrl(urls, text)
             val portalName = explicitName.ifBlank { deriveFriendlyName(portalUrl, "Stalker Portal") }
             return DetectedCredentials.StalkerPortal(
                 name = portalName,
@@ -220,8 +270,9 @@ object CredentialAutoDetector {
         // 7. Xtream Codes credentials (Host/Server + Username + Password) -> Build M3U Plus URL
         val username = usernameRegex.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val password = passwordRegex.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        if (urls.isNotEmpty() && username.isNotBlank() && password.isNotBlank()) {
-            val hostBase = normalizeXtreamBaseUrl(urls.first())
+        val nonSocialUrls = urls.filterNot { isSocialOrPromoUrl(it) }.ifEmpty { urls }
+        if (nonSocialUrls.isNotEmpty() && username.isNotBlank() && password.isNotBlank()) {
+            val hostBase = normalizeXtreamBaseUrl(nonSocialUrls.first())
             val encodedUser = URLEncoder.encode(username, "UTF-8")
             val encodedPass = URLEncoder.encode(password, "UTF-8")
             val generatedM3u = "$hostBase/get.php?username=$encodedUser&password=$encodedPass&type=m3u_plus&output=m3u8"
@@ -246,7 +297,7 @@ object CredentialAutoDetector {
 
         // 9. Single URL with no MAC: if it clearly looks like a Stalker endpoint, hint for MAC;
         //    otherwise treat as an M3U / shortened playlist URL.
-        val firstUrl = urls.firstOrNull()
+        val firstUrl = nonSocialUrls.firstOrNull()
         if (firstUrl != null) {
             if (isClearlyStalkerUrl(firstUrl) || serialNumber.isNotBlank() || dev1.isNotBlank()) {
                 return DetectedCredentials.Incomplete(
@@ -273,11 +324,18 @@ object CredentialAutoDetector {
         )
     }
 
-    private fun extractDeviceIds(textWithoutUrls: String, fullText: String): Pair<String, String> {
+    private fun extractDeviceIds(
+        textWithoutUrls: String,
+        fullText: String,
+        compactMacHex: String
+    ): Pair<String, String> {
         fun cleanCandidate(raw: String?): String {
-            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';').uppercase()
+            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';', '*').uppercase()
             if (cleaned.length < 8) return ""
             if (cleaned in reservedNonCredentialWords) return ""
+            if (dateLikeRegex.matches(cleaned)) return ""
+            if (hyphenMacLikeRegex.matches(cleaned)) return ""
+            if (compactMacHex.isNotBlank() && cleaned.replace("-", "") == compactMacHex) return ""
             // Reject plain English words without any digit (Device IDs always contain digits/hex)
             if (cleaned.none { it.isDigit() }) return ""
             return cleaned
@@ -304,9 +362,9 @@ object CredentialAutoDetector {
             }
         }
 
-        // Fallback: detect unlabeled standalone 32–64 char SHA-256 / hex Device IDs (outside URLs)
+        // Fallback: detect unlabeled standalone 32–64 char SHA-256 / hex Device IDs on their own lines
         if (dev1.isBlank() || dev2.isBlank()) {
-            val standaloneHexes = standaloneLongHexRegex.findAll(textWithoutUrls)
+            val standaloneHexes = standaloneLongHexLineRegex.findAll(textWithoutUrls)
                 .map { it.groupValues[1].uppercase() }
                 .filter { hex -> hex.any { it.isDigit() } && hex.any { it in 'A'..'F' } }
                 .distinct()
@@ -342,11 +400,13 @@ object CredentialAutoDetector {
         hasStalkerContext: Boolean
     ): String {
         fun cleanSerial(raw: String?): String {
-            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';').uppercase()
+            val cleaned = raw.orEmpty().trim().trim('"', '\'', '`', ',', ';', '*').uppercase()
             if (cleaned.length < 6) return ""
             if (cleaned in reservedNonCredentialWords) return ""
+            if (dateLikeRegex.matches(cleaned)) return ""
+            if (hyphenMacLikeRegex.matches(cleaned)) return ""
             if (cleaned.none { it.isDigit() }) return ""
-            if (cleaned == compactMacHex) return ""
+            if (compactMacHex.isNotBlank() && cleaned.replace("-", "") == compactMacHex) return ""
             if (cleaned == deviceId1 || cleaned == deviceId2) return ""
             return cleaned
         }
@@ -355,9 +415,9 @@ object CredentialAutoDetector {
             .ifBlank { cleanSerial(serialSpaceRegex.find(fullText)?.groupValues?.getOrNull(1)) }
         if (labeled.isNotBlank()) return labeled
 
-        // Fallback for unlabeled Stalker blocks containing a standalone 13-char hex MAG serial (e.g. 3CD783AD56872)
+        // Fallback for unlabeled Stalker blocks containing a standalone 12–16 char hex MAG serial on its own line
         if (hasStalkerContext) {
-            val standalone = standaloneMagSerialRegex.findAll(textWithoutUrls)
+            val standalone = standaloneMagSerialLineRegex.findAll(textWithoutUrls)
                 .map { it.groupValues[1].uppercase() }
                 .firstOrNull { token ->
                     token.length in 12..16 &&
@@ -383,20 +443,20 @@ object CredentialAutoDetector {
             }
         }
 
-        if (found.isEmpty()) {
-            labeledHostRegex.findAll(text).forEach { match ->
-                val raw = cleanUrlToken(match.groupValues[1])
-                if (raw.contains('.') && !raw.contains('@')) {
-                    val candidate = if (raw.startsWith("http://", ignoreCase = true) ||
-                        raw.startsWith("https://", ignoreCase = true)
-                    ) {
-                        raw
-                    } else {
-                        "http://$raw"
-                    }
-                    if (isValidHttpUrl(candidate)) {
-                        found.add(candidate)
-                    }
+        // Always also inspect labeled scheme-less hosts (e.g., "Portal: server.tv:80/c/") so an
+        // unrelated promo link (like https://t.me/...) never masks a scheme-less portal URL.
+        labeledHostRegex.findAll(text).forEach { match ->
+            val raw = cleanUrlToken(match.groupValues[1])
+            if (raw.contains('.') && !raw.contains('@') && !StalkerPortalClient.isValidMac(StalkerPortalClient.normalizeMac(raw))) {
+                val candidate = if (raw.startsWith("http://", ignoreCase = true) ||
+                    raw.startsWith("https://", ignoreCase = true)
+                ) {
+                    raw
+                } else {
+                    "http://$raw"
+                }
+                if (isValidHttpUrl(candidate)) {
+                    found.add(candidate)
                 }
             }
         }
@@ -405,9 +465,13 @@ object CredentialAutoDetector {
     }
 
     private fun extractMac(text: String): String? {
-        val separatedMatches = separatedMacRegex.findAll(text)
-            .map { StalkerPortalClient.normalizeMac(it.value) }
+        val separatedMatches = (separatedMacRegex.findAll(text) + dottedMacRegex.findAll(text))
+            .map { match ->
+                val raw = match.value.replace(Regex("[ \t]+"), "").replace('.', ':')
+                StalkerPortalClient.normalizeMac(raw)
+            }
             .filter { StalkerPortalClient.isValidMac(it) }
+            .distinct()
             .toList()
 
         if (separatedMatches.isNotEmpty()) {
@@ -426,7 +490,8 @@ object CredentialAutoDetector {
     }
 
     private fun extractName(text: String): String {
-        val raw = nameRegex.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val raw = nameRegex.find(text)?.groupValues?.getOrNull(1)?.trim()
+            ?.trim('"', '\'', '`', '*')?.trim().orEmpty()
         if (raw.isBlank()) return ""
         // Do not accidentally treat a URL or MAC as the friendly display name
         if (raw.startsWith("http://", ignoreCase = true) ||
@@ -438,17 +503,45 @@ object CredentialAutoDetector {
         return raw.take(60)
     }
 
-    private fun pickBestStalkerUrl(urls: List<String>): String {
-        return urls.firstOrNull { isClearlyStalkerUrl(it) }
-            ?: urls.firstOrNull { !isLikelyM3uUrl(it) }
-            ?: urls.first()
+    private fun pickBestStalkerUrl(urls: List<String>, fullText: String): String {
+        val candidates = urls.filterNot { isSocialOrPromoUrl(it) }.ifEmpty { urls }
+        // 1. Explicitly labeled portal/server/host/url line that isn't a social link
+        val labeledUrl = labeledHostRegex.findAll(fullText)
+            .map { cleanUrlToken(it.groupValues[1]) }
+            .map { raw ->
+                if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+                    raw
+                } else {
+                    "http://$raw"
+                }
+            }
+            .firstOrNull { candidate ->
+                isValidHttpUrl(candidate) && !isSocialOrPromoUrl(candidate) && !isLikelyM3uUrl(candidate)
+            }
+
+        return labeledUrl?.takeIf { isClearlyStalkerUrl(it) }
+            ?: candidates.firstOrNull { isClearlyStalkerUrl(it) }
+            ?: labeledUrl
+            ?: candidates.firstOrNull { !isLikelyM3uUrl(it) && hasExplicitPort(it) }
+            ?: candidates.firstOrNull { !isLikelyM3uUrl(it) }
+            ?: candidates.first()
+    }
+
+    private fun isSocialOrPromoUrl(url: String): Boolean {
+        val host = runCatching { URI(url).host?.lowercase()?.removePrefix("www.") }.getOrNull().orEmpty()
+        if (host.isBlank()) return false
+        return host in socialOrPromoHosts || socialOrPromoHosts.any { host.endsWith(".$it") }
+    }
+
+    private fun hasExplicitPort(url: String): Boolean {
+        return runCatching { URI(url).port > 0 }.getOrDefault(false)
     }
 
     private fun isClearlyStalkerUrl(url: String): Boolean {
         val lower = url.lowercase()
         return stalkerPathHints.any { hint ->
             if (hint == "/c") {
-                lower.endsWith("/c") || lower.contains("/c?")
+                lower.endsWith("/c") || lower.contains("/c?") || lower.contains("/c/index")
             } else {
                 lower.contains(hint)
             }
@@ -486,7 +579,24 @@ object CredentialAutoDetector {
     }
 
     private fun cleanUrlToken(token: String): String {
-        return token.trim().trimEnd(',', '.', ';', ')', ']', '>', '"', '\'')
+        var cleaned = sanitizeInputText(token)
+            .trimStart('*', '_', '~', '`', '"', '\'', '(', '[', '<', '{')
+            .trimEnd(',', '.', ';', ')', ']', '>', '}', '"', '\'', '*', '_', '~', '`', '|', ':')
+
+        // If a MAC address or "MAC:..." was glued directly onto the end of the URL with no space,
+        // strip the glued MAC tail while preserving the actual portal path (e.g. .../c/).
+        val gluedMatch = gluedMacInUrlRegex.find(cleaned)
+        if (gluedMatch != null && gluedMatch.range.first > 8) {
+            cleaned = cleaned.substring(0, gluedMatch.range.first)
+                .trimEnd(',', '.', ';', '|', '-', ':')
+        }
+
+        // Strip trailing non-ASCII / emoji punctuation stuck to URL end
+        while (cleaned.isNotEmpty() && cleaned.last().code > 127) {
+            cleaned = cleaned.dropLast(1)
+        }
+
+        return cleaned.trim()
     }
 
     private fun isValidHttpUrl(url: String): Boolean {

@@ -1004,6 +1004,79 @@ class ExampleUnitTest {
         assertEquals("M3U Playlist", m3u.sourceName)
         assertEquals(3, m3u.stepLabels.size)
     }
+
+    @Test
+    fun credentialAutoDetector_handlesDirtyClipboardEmptyLabelsPromoLinksAndGluedMac() {
+        // 1. Invisible BiDi/zero-width chars, markdown wrappers, empty SN/Device ID followed by expiry date
+        val dirtyMessage = "\uFEFF\u200E*http://pro.testbestrest.one:80/c/*}\n" +
+            "MAC\uFF1A 00 : 1A : 79 : 80 : e5 : 14\u200B\n" +
+            "SN:\n" +
+            "Expire: 2027-01-15\n" +
+            "Device ID 1:\n" +
+            "Status: ACTIVE"
+        val res1 = CredentialAutoDetector.detect(dirtyMessage)
+        assertTrue(res1 is DetectedCredentials.StalkerPortal)
+        val portal1 = res1 as DetectedCredentials.StalkerPortal
+        assertEquals("http://pro.testbestrest.one:80/c/", portal1.portalUrl)
+        assertEquals("00:1A:79:80:E5:14", portal1.macAddress)
+        assertEquals("", portal1.serialNumber)
+        assertEquals("", portal1.deviceId1)
+        assertEquals("", portal1.deviceId2)
+
+        // 2. Promo Telegram link must NOT mask a scheme-less labeled Stalker portal URL
+        val promoMessage = "Join us: https://t.me/freeiptvchannel\n" +
+            "Portal: pro.testbestrest.one:80/c/\n" +
+            "MAC: 00.1A.79.80.e5.14"
+        val res2 = CredentialAutoDetector.detect(promoMessage)
+        assertTrue(res2 is DetectedCredentials.StalkerPortal)
+        val portal2 = res2 as DetectedCredentials.StalkerPortal
+        assertEquals("http://pro.testbestrest.one:80/c/", portal2.portalUrl)
+        assertEquals("00:1A:79:80:E5:14", portal2.macAddress)
+
+        // 3. Glued MAC tail on URL is stripped while domains containing "mac" remain intact
+        val gluedMessage = "http://pro.testbestrest.one:80/c/MAC:00:1A:79:80:e5:14"
+        val res3 = CredentialAutoDetector.detect(gluedMessage)
+        assertTrue(res3 is DetectedCredentials.StalkerPortal)
+        val portal3 = res3 as DetectedCredentials.StalkerPortal
+        assertEquals("http://pro.testbestrest.one:80/c/", portal3.portalUrl)
+        assertEquals("00:1A:79:80:E5:14", portal3.macAddress)
+
+        val macDomainMessage = "Portal: http://tv.macserver.com:8080/c/\nMAC: 00:1A:79:AA:BB:CC"
+        val res4 = CredentialAutoDetector.detect(macDomainMessage)
+        assertTrue(res4 is DetectedCredentials.StalkerPortal)
+        assertEquals("http://tv.macserver.com:8080/c/", (res4 as DetectedCredentials.StalkerPortal).portalUrl)
+
+        // 4. Explicit colon-newline SN still works when a real SN is on the next line
+        val multilineSnMessage = "http://pro.testbestrest.one:80/c/\nMAC: 00:1A:79:80:e5:14\nSN:\n3CD783AD56872"
+        val res5 = CredentialAutoDetector.detect(multilineSnMessage)
+        assertTrue(res5 is DetectedCredentials.StalkerPortal)
+        assertEquals("3CD783AD56872", (res5 as DetectedCredentials.StalkerPortal).serialNumber)
+    }
+
+    @Test
+    fun stalkerPortalClient_sanitizesDirtyUrlsAndBuildsCaseInsensitiveEndpoints() {
+        val cleaned1 = StalkerPortalClient.sanitizePortalUrl("\u200E*HTTP://pro.testbestrest.one:80/c/index.html?mac=00:1A:79:80:e5:14#home*")
+        assertEquals("http://pro.testbestrest.one:80/c", cleaned1)
+
+        val endpoints = StalkerPortalClient.buildCandidateEndpointsList("http://pro.testbestrest.one:80/C/")
+        assertTrue(endpoints.contains("http://pro.testbestrest.one:80/portal.php"))
+        assertTrue(endpoints.contains("http://pro.testbestrest.one:80/server/load.php"))
+        assertTrue(endpoints.contains("http://pro.testbestrest.one:80/stalker_portal/server/load.php"))
+        assertTrue(endpoints.contains("http://pro.testbestrest.one:80/c/portal.php"))
+
+        val creds = com.example.data.stalker.StalkerCredentials(
+            portalUrl = "http://pro.testbestrest.one:80/c/",
+            macAddress = "00:1A:79:80:E5:14",
+            serialNumber = "BADSERIAL1234",
+            deviceId1 = "ABCDEF0123456789"
+        )
+        assertTrue(creds.hasCustomDeviceIdentity)
+        val fallbackCreds = creds.withoutCustomDeviceIdentity()
+        assertFalse(fallbackCreds.hasCustomDeviceIdentity)
+        assertEquals("", fallbackCreds.serialNumber)
+        assertEquals("", fallbackCreds.deviceId1)
+        assertEquals("", fallbackCreds.deviceId2)
+    }
 }
 
 

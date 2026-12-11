@@ -675,58 +675,81 @@ class PhoneCredentialSyncServer {
     }
     function autoDetect(text) {
       var badge = document.getElementById('detect_badge');
-      if (!text || !text.trim()) { badge.style.display = 'none'; return; }
-      var urls = text.match(/https?:\/\/[^\s<>"'`)\]]+/gi) || [];
-      var macMatch = text.match(/\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i);
-      var noUrl = text.replace(/https?:\/\/[^\s<>"'`)\]]+/gi, ' ');
-      var sep = '["\'`*\\s]*(?:[:=\\-–—|•➤➔➜»]+|->|=>|\\r?\\n[ \\t]*)["\'`*\\s]*';
-      var snRe = new RegExp('(?:\\b(?:stb|mag|box)[_\\s.-]*)?(?:\\bserial(?:[_\\s.-]*(?:number|no\\.?|num|#))?|\\bs[./]n\\.?|\\bsn#?)' + sep + '([a-z0-9][a-z0-9\\-_]{5,39})\\b', 'i');
-      var dev1Re = new RegExp('(?:\\b(?:device|dev)(?:[_\\s.-]*id)?[_\\s.#-]*1|\\bdid[_\\s.#-]*1|\\bid[_\\s.#-]*1)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'i');
-      var dev2Re = new RegExp('(?:\\b(?:device|dev)(?:[_\\s.-]*id)?[_\\s.#-]*2|\\bdid[_\\s.#-]*2|\\bid[_\\s.#-]*2)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'i');
-      var genDevRe = new RegExp('(?:\\b(?:device|dev)[_\\s.-]*id|\\bdid|\\bhwid)(?![_\\s.#-]*[12])' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})\\b', 'gi');
+      if (!text) { badge.style.display = 'none'; return; }
+      text = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/\uFF1A/g, ':');
+      if (!text.trim()) { badge.style.display = 'none'; return; }
+      var rawUrls = text.match(/https?:\/\/[^\s<>"'`)\]*|]+/gi) || [];
+      var urls = rawUrls.map(function(u) {
+        u = u.replace(/[,.;)\]}>"'`*_~|:]+$/, '');
+        u = u.replace(/(?:\bmac(?:[_\s.-]*(?:address|addr))?[:=\-\s]*)?\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b.*$/i, '').replace(/[,.;|:\-]+$/, '');
+        return u;
+      }).filter(function(u) { return /^https?:\/\/[^/\s]+/i.test(u); });
+      var socialRe = /^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me|telegram\.org|wa\.me|whatsapp\.com|discord\.gg|discord\.com|youtube\.com|youtu\.be|facebook\.com|instagram\.com|twitter\.com|x\.com)(?:\/|$)/i;
+      var nonSocialUrls = urls.filter(function(u) { return !socialRe.test(u); });
+      var bestUrl = (nonSocialUrls.find(function(u) { return /\/c(?:\/|$|\?)|stalker_portal|portal\.php|load\.php/i.test(u); }) || nonSocialUrls[0] || urls[0] || '');
+      var macMatch = text.match(/\b(?:[0-9a-f]{2}[ \t]*[:\-][ \t]*){5}[0-9a-f]{2}\b/i) || text.match(/\b(?:[0-9a-f]{2}\.){5}[0-9a-f]{2}\b/i);
+      var noUrl = text.replace(/https?:\/\/[^\s<>"'`)\]*|]+/gi, ' ');
+      var inlineSep = '["\'`* \\t]*(?:[:=\\-–—|•➤➔➜»]+|->|=>)["\'`* \\t]*';
+      var nextLineSep = '["\'`* \\t]*[:=]?[ \\t"\'`*]*\\r?\\n[ \\t"\'`*]*';
+      var sep = '(?:' + inlineSep + '|' + nextLineSep + ')';
+      var dateRe = /^(?:\d{4}[-_]\d{1,2}[-_]\d{1,2}|\d{1,2}[-_]\d{1,2}[-_]\d{2,4})$/;
+      var hyphenMacRe = /^(?:[0-9a-f]{2}-){5}[0-9a-f]{2}$/i;
+      var badWords = { NUMBER:1, ADDRESS:1, PORTAL:1, STALKER:1, DEVICE:1, SERIAL:1, ACTIVE:1, EXPIRED:1, EXPIRES:1, EXPIRY:1, EXPIRE:1, VALID:1, STATUS:1 };
+      function cleanCred(v, minLen) {
+        if (!v) return '';
+        var c = v.trim().replace(/^["'`*,;]+|["'`*,;]+$/g, '').toUpperCase();
+        if (c.length < minLen || !/\d/.test(c) || badWords[c] || dateRe.test(c) || hyphenMacRe.test(c)) return '';
+        return c;
+      }
+      var snRe = new RegExp('(?:\\b(?:stb|mag|box)[_ \\t.-]*)?(?:\\bserial(?:[_ \\t.-]*(?:number|no\\.?|num|#))?|\\bs[./]n\\.?|\\bsn#?)' + sep + '([a-z0-9][a-z0-9\\-_]{5,39})(?![ \\t]*[:=])\\b', 'i');
+      var dev1Re = new RegExp('(?:\\b(?:device|dev)(?:[_ \\t.-]*id)?[_ \\t.#-]*1|\\bdid[_ \\t.#-]*1|\\bid[_ \\t.#-]*1)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})(?![ \\t]*[:=])\\b', 'i');
+      var dev2Re = new RegExp('(?:\\b(?:device|dev)(?:[_ \\t.-]*id)?[_ \\t.#-]*2|\\bdid[_ \\t.#-]*2|\\bid[_ \\t.#-]*2)' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})(?![ \\t]*[:=])\\b', 'i');
+      var genDevRe = new RegExp('(?:\\b(?:device|dev)[_ \\t.-]*id|\\bdid|\\bhwid)(?![_ \\t.#-]*[12])' + sep + '([a-z0-9][a-z0-9\\-_]{7,127})(?![ \\t]*[:=])\\b', 'gi');
       var snMatch = text.match(snRe);
       var dev1Match = text.match(dev1Re);
       var dev2Match = text.match(dev2Re);
-      var dev1 = dev1Match ? dev1Match[1].toUpperCase() : '';
-      var dev2 = dev2Match ? dev2Match[1].toUpperCase() : '';
+      var dev1 = cleanCred(dev1Match ? dev1Match[1] : '', 8);
+      var dev2 = cleanCred(dev2Match ? dev2Match[1] : '', 8);
       var genList = [];
       var gm;
       while ((gm = genDevRe.exec(text)) !== null) {
-        if (gm[1] && /\d/.test(gm[1])) genList.push(gm[1].toUpperCase());
+        var cleanedGen = cleanCred(gm[1], 8);
+        if (cleanedGen) genList.push(cleanedGen);
       }
       if (!dev1 && genList.length > 0) dev1 = genList[0];
       if (!dev2 && genList.length > 1) dev2 = genList[1];
-      var hexes = noUrl.match(/\b[0-9a-f]{32,64}\b/gi) || [];
-      if (!dev1 && hexes.length > 0) dev1 = hexes[0].toUpperCase();
-      if (!dev2 && hexes.length > 1 && hexes[1].toUpperCase() !== dev1) dev2 = hexes[1].toUpperCase();
+      var hexes = noUrl.match(/^[ \t"'`*]*[0-9a-f]{32,64}[ \t"'`*,;]*$/gim) || [];
+      hexes = hexes.map(function(h) { return cleanCred(h, 32); }).filter(Boolean);
+      if (!dev1 && hexes.length > 0) dev1 = hexes[0];
+      if (!dev2 && hexes.length > 1 && hexes[1] !== dev1) dev2 = hexes[1];
       if (dev1 && !dev2) dev2 = dev1;
-      var sn = snMatch ? snMatch[1].toUpperCase() : '';
+      var sn = cleanCred(snMatch ? snMatch[1] : '', 6);
       if (!sn) {
-        var compactMac = macMatch ? macMatch[0].replace(/[:-]/g, '').toUpperCase() : '';
-        var magSn = (noUrl.match(/\b[0-9a-f]{12,16}\b/gi) || []).find(function(t) {
-          var u = t.toUpperCase();
-          return u !== compactMac && u !== dev1 && u !== dev2 && /\d/.test(u) && /[A-F]/.test(u);
+        var compactMac = macMatch ? macMatch[0].replace(/[^0-9a-f]/gi, '').toUpperCase() : '';
+        var magLines = (noUrl.match(/^[ \t"'`*]*[0-9a-f]{12,16}[ \t"'`*,;]*$/gim) || []);
+        var magSn = magLines.map(function(t) { return cleanCred(t, 12); }).find(function(u) {
+          return u && u !== compactMac && u !== dev1 && u !== dev2 && /\d/.test(u) && /[A-F]/.test(u);
         });
-        if (magSn) sn = magSn.toUpperCase();
+        if (magSn) sn = magSn;
       }
-      var userMatch = text.match(/(?:username|user(?:\s*name)?|login)\s*[:=\-➤➔»]+\s*([^\s,;"']+)/i);
-      var passMatch = text.match(/(?:password|pass(?:word)?|pwd)\s*[:=\-➤➔»]+\s*([^\s,;"']+)/i);
+      var userMatch = text.match(/(?:username|user(?:[ \t]*name)?|login)[ \t]*[:=\-➤➔»]+[ \t]*([^\s,;"']+)/i);
+      var passMatch = text.match(/(?:password|pass(?:word)?|pwd)[ \t]*[:=\-➤➔»]+[ \t]*([^\s,;"']+)/i);
 
-      if (macMatch && urls.length > 0) {
-        var mac = macMatch[0].replace(/-/g, ':').toUpperCase();
-        document.getElementById('portal_url').value = urls[0];
+      if (macMatch && bestUrl) {
+        var mac = macMatch[0].replace(/[ \t]+/g, '').replace(/[-.]/g, ':').toUpperCase();
+        document.getElementById('portal_url').value = bestUrl;
         document.getElementById('mac_address').value = mac;
         document.getElementById('m3u_url').value = '';
-        if (sn) document.getElementById('serial_number').value = sn;
-        if (dev1) document.getElementById('device_id1').value = dev1;
-        if (dev2) document.getElementById('device_id2').value = dev2;
+        document.getElementById('serial_number').value = sn;
+        document.getElementById('device_id1').value = dev1;
+        document.getElementById('device_id2').value = dev2;
         var advNote = (sn || dev1) ? ' + Advanced (SN/DevID)' : '';
         badge.textContent = 'Auto-detected: MAC / Stalker Portal (' + mac + ')' + advNote;
         badge.style.display = 'block';
         return;
       }
-      if (urls.length > 0 && userMatch && passMatch && !/get\.php/i.test(urls[0])) {
-        var base = urls[0].replace(/\/+$/, '');
+      if (bestUrl && userMatch && passMatch && !/get\.php/i.test(bestUrl)) {
+        var base = bestUrl.replace(/\/+$/, '');
         var m3u = base + '/get.php?username=' + encodeURIComponent(userMatch[1]) + '&password=' + encodeURIComponent(passMatch[1]) + '&type=m3u_plus&output=m3u8';
         document.getElementById('m3u_url').value = m3u;
         document.getElementById('portal_url').value = '';
@@ -735,8 +758,8 @@ class PhoneCredentialSyncServer {
         badge.style.display = 'block';
         return;
       }
-      if (urls.length > 0) {
-        document.getElementById('m3u_url').value = urls[0];
+      if (bestUrl) {
+        document.getElementById('m3u_url').value = bestUrl;
         document.getElementById('portal_url').value = '';
         document.getElementById('mac_address').value = '';
         badge.textContent = 'Auto-detected: M3U Playlist Link';
