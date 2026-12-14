@@ -2,6 +2,9 @@ package com.example
 
 import com.example.data.backup.AutoRefreshPolicy
 import com.example.data.backup.StreamFlixBackupManager
+import com.example.data.jiotv.JioTvClient
+import com.example.data.jiotv.JioTvMetadata
+import com.example.data.jiotv.JioTvSession
 import com.example.data.model.AppSettings
 import com.example.data.model.CatalogPriority
 import com.example.data.model.ContentType
@@ -1076,6 +1079,241 @@ class ExampleUnitTest {
         assertEquals("", fallbackCreds.serialNumber)
         assertEquals("", fallbackCreds.deviceId1)
         assertEquals("", fallbackCreds.deviceId2)
+    }
+
+    @Test
+    fun jioTvMetadata_validatesIndianMobileOtpMasksNumberAndInfersLanguage() {
+        assertEquals("9876543210", JioTvMetadata.normalizeIndianMobile("+91 98765-43210"))
+        assertEquals("9876543210", JioTvMetadata.normalizeIndianMobile("09876543210"))
+        assertTrue(JioTvMetadata.isValidIndianMobile("9876543210"))
+        assertTrue(JioTvMetadata.isValidIndianMobile("+91 7000123456"))
+        assertFalse(JioTvMetadata.isValidIndianMobile("1234567890"))
+        assertFalse(JioTvMetadata.isValidIndianMobile("98765"))
+
+        assertTrue(JioTvMetadata.isValidOtp("123456"))
+        assertFalse(JioTvMetadata.isValidOtp("12345"))
+        assertFalse(JioTvMetadata.isValidOtp("abcdef"))
+
+        val session = JioTvSession(
+            mobileNumber = "9876543210",
+            ssoToken = "sso-token",
+            authToken = "auth-token"
+        )
+        assertTrue(session.isLoggedIn)
+        assertEquals("+91 98XXXX3210", session.maskedMobileNumber)
+
+        assertEquals("Kannada", JioTvMetadata.languageNameFor(13))
+        assertEquals("Sports", JioTvMetadata.categoryNameFor(8))
+        assertEquals("Kannada", JioTvMetadata.inferLanguage("", "Regional", "Colors Kannada HD"))
+        assertEquals("Telugu", JioTvMetadata.inferLanguage("Telugu", "Movies", "Any Title"))
+    }
+
+    @Test
+    fun jioTvClient_encodesPhoneParsesChannelsExtractsCookieAndEnforcesCdnAllowlist() {
+        // 1. Base64 encoding of "+91<10-digit>"
+        val encoded = JioTvClient.encodeIndianNumberBase64("+91 9876543210")
+        assertEquals("KzkxOTg3NjU0MzIxMA==", encoded)
+
+        // 2. Logo URL construction
+        assertEquals(
+            "https://jiotvimages.cdn.jio.com/dare_images/images/Colors_Kannada_HD.png",
+            JioTvClient.buildChannelLogoUrl("Colors_Kannada_HD.png")
+        )
+        assertEquals(
+            "https://cdn.example.com/logo.png",
+            JioTvClient.buildChannelLogoUrl("https://cdn.example.com/logo.png")
+        )
+
+        // 3. __hdnea__ cookie extraction from query string, JSON, and Set-Cookie headers
+        assertEquals(
+            "__hdnea__=st=100~exp=200~hmac=abc",
+            JioTvClient.extractHdneaCookie(
+                streamUrl = "https://jiotvmblive.cdn.jio.com/live/ch.m3u8?__hdnea__=st=100~exp=200~hmac=abc&foo=1",
+                setCookieHeaders = emptyList(),
+                jsonCookie = ""
+            )
+        )
+        assertEquals(
+            "__hdnea__=token123",
+            JioTvClient.extractHdneaCookie(
+                streamUrl = "https://jiotvmblive.cdn.jio.com/live/ch.m3u8",
+                setCookieHeaders = listOf("__hdnea__=token123; Path=/; HttpOnly"),
+                jsonCookie = ""
+            )
+        )
+
+        // 4. Jio CDN host allowlist prevents credential/cookie leakage to unrelated domains
+        assertTrue(JioTvClient.isAllowedJioCdnHost("jiotvmblive.cdn.jio.com"))
+        assertTrue(JioTvClient.isAllowedJioCdnHost("stream.akamaized.net"))
+        assertTrue(JioTvClient.isAllowedJioCdnHost("edge.ril.com"))
+        assertFalse(JioTvClient.isAllowedJioCdnHost("evil.example.com"))
+        assertFalse(JioTvClient.isAllowedJioCdnHost("jio.com.attacker.net"))
+
+        // 5. Channel entity builder maps JioTV category, language, HD badge, and logo URL accurately
+        val kannada = JioTvClient.buildChannelEntity(
+            playlistId = 42L,
+            channelId = "144",
+            title = "Colors Kannada HD",
+            categoryId = 5,
+            languageId = 13,
+            rawLogoUrl = "Colors_Kannada_HD.png",
+            isHdFlag = true,
+            isCatchup = true,
+            channelOrder = 1
+        )
+        assertTrue(kannada.isJioTvChannel)
+        assertEquals("Colors Kannada HD", kannada.title)
+        assertEquals("144", kannada.stalkerMovieId)
+        assertEquals("Kannada", kannada.channelLanguage)
+        assertEquals("Entertainment", kannada.groupTitle)
+        assertEquals("HD", kannada.ratingLabel)
+        assertEquals("https://jiotvimages.cdn.jio.com/dare_images/images/Colors_Kannada_HD.png", kannada.logoUrl)
+
+        // 6. StreamPlayerEngine resolves JioTV request profile with JioTV UA, accesstoken, and strips internal DRM marker
+        val jioResult = com.example.data.jiotv.JioTvPlaybackResult(
+            streamUrl = "https://jiotvpllive.cdn.jio.com/bpk-tv/Colors_Kannada_HD/index.mpd?__hdnea__=st=1~exp=2~hmac=xyz",
+            cookieHeader = "__hdnea__=st=1~exp=2~hmac=xyz",
+            userAgent = JioTvClient.JIOTV_PLAYBACK_USER_AGENT,
+            headers = linkedMapOf(
+                "Cookie" to "__hdnea__=st=1~exp=2~hmac=xyz",
+                "accesstoken" to "test-access-token",
+                "channelid" to "144"
+            ),
+            isDash = true,
+            drmLicenseUrl = "https://tv.media.jio.com/proxy?provider=widevine&channel=144"
+        )
+        val playbackItem = kannada.copy(
+            streamUrl = jioResult.streamUrl,
+            userAgent = jioResult.userAgent,
+            extraHeaders = jioResult.serializedHeaders()
+        )
+        val profile = StreamPlayerEngine.resolveRequestProfile(playbackItem, retryAttempt = 0)
+        assertEquals(JioTvClient.JIOTV_PLAYBACK_USER_AGENT, profile.userAgent)
+        assertEquals("__hdnea__=st=1~exp=2~hmac=xyz", profile.headers["Cookie"])
+        assertEquals("test-access-token", profile.headers["accesstoken"])
+        assertEquals("144", profile.headers["channelid"])
+        assertFalse(profile.headers.containsKey(com.example.data.jiotv.JioTvPlaybackResult.DRM_LICENSE_HEADER_KEY))
+        assertEquals(
+            "https://tv.media.jio.com/proxy?provider=widevine&channel=144",
+            StreamPlayerEngine.extractDrmLicenseUrl(playbackItem)
+        )
+        assertEquals(MimeTypes.APPLICATION_MPD, StreamPlayerEngine.inferMimeType(playbackItem.streamUrl))
+
+        // 7. Fail-fast HTTP error policy covers 404 and 451 (geo-block) + hdntl cookie extraction works
+        assertTrue(StreamPlayerEngine.isFailFastHttpStatus(451, isLive = true))
+        assertTrue(StreamPlayerEngine.isFailFastHttpStatus(451, isLive = false))
+        assertTrue(StreamPlayerEngine.isFailFastHttpStatus(404, isLive = true))
+        assertFalse(StreamPlayerEngine.isFailFastHttpStatus(200, isLive = true))
+        assertTrue(JioTvClient.isAllowedJioCdnHost("edge.akamaihd.net"))
+        assertEquals(
+            "hdntl=exp=1700000000~acl=*~hmac=abc",
+            JioTvClient.extractHdneaCookie(
+                streamUrl = "https://jiotvmblive.cdn.jio.com/live/ch.m3u8?hdntl=exp=1700000000~acl=*~hmac=abc",
+                setCookieHeaders = emptyList(),
+                jsonCookie = ""
+            )
+        )
+
+        // 8. Candidate ordering prioritizes DASH+Widevine for DRM channels and deduplicates HLS fallbacks
+        val drmCandidates = JioTvClient.orderPlaybackCandidates(
+            resultUrl = "https://jiotvmblive.cdn.jio.com/ch/Fallback/index.m3u8",
+            bitrateAuto = "https://jiotvmblive.cdn.jio.com/ch/Fallback/index.m3u8",
+            bitrateHigh = "https://jiotvmblive.cdn.jio.com/ch/high.m3u8",
+            bitrateMedium = "https://jiotvmblive.cdn.jio.com/ch/med.m3u8",
+            mpdUrl = "https://jiotvpllive.cdn.jio.com/ch/index.mpd",
+            drmLicenseUrl = "https://tv.media.jio.com/proxy?provider=widevine",
+            isDrm = true
+        )
+        assertEquals(4, drmCandidates.size)
+        assertEquals("https://jiotvpllive.cdn.jio.com/ch/index.mpd", drmCandidates[0].url)
+        assertTrue(drmCandidates[0].isDash)
+        assertEquals("https://tv.media.jio.com/proxy?provider=widevine", drmCandidates[0].drmLicenseUrl)
+        assertEquals("https://jiotvmblive.cdn.jio.com/ch/Fallback/index.m3u8", drmCandidates[1].url)
+        assertFalse(drmCandidates[1].isDash)
+        assertEquals("https://jiotvmblive.cdn.jio.com/ch/high.m3u8", drmCandidates[2].url)
+        assertEquals("https://jiotvmblive.cdn.jio.com/ch/med.m3u8", drmCandidates[3].url)
+
+        // Non-DRM channels prefer HLS result -> bitrates -> MPD fallback
+        val hlsCandidates = JioTvClient.orderPlaybackCandidates(
+            resultUrl = "https://jiotvmblive.cdn.jio.com/ch/index.m3u8",
+            bitrateAuto = "",
+            bitrateHigh = "https://jiotvmblive.cdn.jio.com/ch/high.m3u8",
+            bitrateMedium = "",
+            mpdUrl = "https://jiotvpllive.cdn.jio.com/ch/index.mpd",
+            drmLicenseUrl = "",
+            isDrm = false
+        )
+        assertEquals(3, hlsCandidates.size)
+        assertEquals("https://jiotvmblive.cdn.jio.com/ch/index.m3u8", hlsCandidates[0].url)
+        assertEquals("https://jiotvmblive.cdn.jio.com/ch/high.m3u8", hlsCandidates[1].url)
+        assertEquals("https://jiotvpllive.cdn.jio.com/ch/index.mpd", hlsCandidates[2].url)
+        assertTrue(hlsCandidates[2].isDash)
+
+        // 9. HLS master playlist first-variant extraction & Set-Cookie merging
+        val sampleMaster = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720
+            variants/720p/index.m3u8?token=abc
+        """.trimIndent()
+        assertEquals(
+            "https://jiotvmblive.cdn.jio.com/bpk-tv/Channel_MOB/variants/720p/index.m3u8?token=abc",
+            JioTvClient.extractFirstHlsVariantUrl(
+                sampleMaster,
+                "https://jiotvmblive.cdn.jio.com/bpk-tv/Channel_MOB/index.m3u8?__hdnea__=st=1"
+            )
+        )
+        assertEquals(
+            null,
+            JioTvClient.extractFirstHlsVariantUrl(
+                "#EXTM3U\n#EXTINF:4.0,\nseg01.ts\n",
+                "https://jiotvmblive.cdn.jio.com/bpk-tv/Channel_MOB/index.m3u8"
+            )
+        )
+        val mergedCookie = JioTvClient.mergeCookieHeaders(
+            existingCookie = "__hdnea__=oldToken",
+            setCookieHeaders = listOf("__hdnea__=freshToken; Path=/; HttpOnly", "hdntl=xyz; Path=/")
+        )
+        assertEquals("__hdnea__=freshToken; hdntl=xyz", mergedCookie)
+
+        // 10. Signed query param propagation preserves raw jct/pxe/st/__hdnea__ signatures on child variants & segments
+        val signedMaster = "https://jiotvmblive.cdn.jio.com/bpk-tv/Colors_MOB/Fallback/index.m3u8?jct=ABC-123&pxe=1734163600&st=XYZ_99&__hdnea__=st=100~exp=200~acl=/bpk-tv/*~hmac=deadbeef"
+        val signedParams = JioTvClient.extractSignedQueryParams(signedMaster)
+        assertEquals("ABC-123", signedParams["jct"])
+        assertEquals("1734163600", signedParams["pxe"])
+        assertEquals("XYZ_99", signedParams["st"])
+        assertEquals("st=100~exp=200~acl=/bpk-tv/*~hmac=deadbeef", signedParams["__hdnea__"])
+
+        val childVariant = "https://jiotvmblive.cdn.jio.com/bpk-tv/Colors_MOB/Fallback/Colors_MOB-video=1200000.m3u8"
+        assertEquals(
+            "$childVariant?jct=ABC-123&pxe=1734163600&st=XYZ_99&__hdnea__=st=100~exp=200~acl=/bpk-tv/*~hmac=deadbeef",
+            JioTvClient.appendSignedQueryParams(childVariant, signedParams, includeAkamaiTokens = true)
+        )
+        // When CDN issued a newer Set-Cookie __hdnea__, only propagate jct/pxe/st (not stale __hdnea__)
+        assertEquals(
+            "$childVariant?jct=ABC-123&pxe=1734163600&st=XYZ_99",
+            JioTvClient.appendSignedQueryParams(childVariant, signedParams, includeAkamaiTokens = false)
+        )
+        // Never duplicate existing query keys
+        val alreadySigned = "$childVariant?jct=NEW&pxe=999&st=ZZZ"
+        assertEquals(
+            alreadySigned,
+            JioTvClient.appendSignedQueryParams(alreadySigned, signedParams, includeAkamaiTokens = false)
+        )
+
+        // 11. Minimal CDN header marker is parsed cleanly and never leaked as an outgoing HTTP header
+        assertTrue(JioTvClient.isJioKeyOrApiHost("tv.media.jio.com"))
+        assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com"))
+        val minimalResult = jioResult.copy(useMinimalCdnHeaders = true)
+        val minimalItem = kannada.copy(
+            streamUrl = minimalResult.streamUrl,
+            userAgent = minimalResult.userAgent,
+            extraHeaders = minimalResult.serializedHeaders()
+        )
+        assertTrue(StreamPlayerEngine.usesMinimalCdnHeaders(minimalItem))
+        val minimalProfile = StreamPlayerEngine.resolveRequestProfile(minimalItem, retryAttempt = 0)
+        assertFalse(minimalProfile.headers.containsKey(com.example.data.jiotv.JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY))
+        assertEquals("test-access-token", minimalProfile.headers["accesstoken"])
     }
 }
 

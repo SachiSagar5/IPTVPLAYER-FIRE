@@ -14,7 +14,8 @@ enum class ContentType {
 
 enum class PlaylistSourceType {
     M3U,
-    STALKER_PORTAL
+    STALKER_PORTAL,
+    JIOTV
 }
 
 enum class PlayerMode(val label: String, val subtitle: String) {
@@ -99,8 +100,14 @@ data class MediaItemEntity(
     val hasResumePosition: Boolean
         get() = contentType != ContentType.LIVE_TV && lastPositionMs > 1000L
 
+    val isJioTvChannel: Boolean
+        get() = stalkerType.equals("jiotv", ignoreCase = true) && stalkerMovieId.isNotBlank()
+
     val isStalkerDynamicLink: Boolean
-        get() = stalkerType.isNotBlank() && (stalkerCmd.isNotBlank() || stalkerMovieId.isNotBlank())
+        get() = !isJioTvChannel && stalkerType.isNotBlank() && (stalkerCmd.isNotBlank() || stalkerMovieId.isNotBlank())
+
+    val channelLanguage: String
+        get() = if (isJioTvChannel) stalkerSeasonId else ""
 
     /** Stable cross-refresh key for favorite Live TV channels so favorites persist across portal syncs. */
     fun favoriteChannelKey(): String = "${playlistId}:${title.trim().lowercase()}"

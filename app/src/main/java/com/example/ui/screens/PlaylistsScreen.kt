@@ -114,6 +114,9 @@ fun PlaylistsScreen(
     onDeletePlaylist: (Long) -> Unit,
     onOpenQrPhoneSync: () -> Unit,
     onConsumeSyncedPhoneDraft: () -> Unit,
+    onOpenJioTvLogin: () -> Unit = {},
+    onSyncJioTv: () -> Unit = {},
+    onLogoutJioTv: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -411,6 +414,150 @@ fun PlaylistsScreen(
                                 .clickable { autoDetectStatusBanner = null }
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         )
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // JIOTV LIVE ACCOUNT CARD (Vistaar-Style OTP Login & Channel Sync)
+        // =====================================================================
+        item(key = "jiotv_account_source_card") {
+            val jioSession = uiState.jioTvSession
+            val jioBlue = Color(0xFF0A66FF)
+            val jioCyan = Color(0xFF28B5F6)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GlassSurface,
+                border = BorderStroke(
+                    1.dp,
+                    if (jioSession.isLoggedIn) jioCyan.copy(alpha = 0.5f) else jioBlue.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sources_jiotv_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    jioBlue.copy(alpha = 0.22f),
+                                    jioCyan.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brush.linearGradient(listOf(jioBlue, jioCyan))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Jio",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                                color = PureWhite
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (jioSession.isLoggedIn) "JioTV Live · Connected" else "JioTV Live Channels",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = PureWhite
+                            )
+                            Text(
+                                text = if (jioSession.isLoggedIn) {
+                                    "${jioSession.maskedMobileNumber} · ${uiState.jioTvLiveChannels.size} channels synced"
+                                } else {
+                                    "Sign in with your 10-digit Jio mobile number & SMS OTP to stream live channels."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (jioSession.isLoggedIn) {
+                            Button(
+                                onClick = onSyncJioTv,
+                                enabled = !uiState.jioTvBusy && !uiState.isImportingPlaylist,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = jioBlue,
+                                    contentColor = PureWhite
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .testTag("sources_jiotv_sync_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = "Refresh JioTV channels",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Refresh Channels", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenJioTvLogin,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, GlassBorder),
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .testTag("sources_jiotv_manage_button")
+                            ) {
+                                Text("Manage", style = MaterialTheme.typography.labelLarge, color = PureWhite)
+                            }
+                            OutlinedButton(
+                                onClick = onLogoutJioTv,
+                                enabled = !uiState.jioTvBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .testTag("sources_jiotv_logout_button")
+                            ) {
+                                Text("Sign Out", style = MaterialTheme.typography.labelLarge, color = CrimsonBright)
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenJioTvLogin,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = jioBlue,
+                                    contentColor = PureWhite
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag("sources_jiotv_signin_button")
+                            ) {
+                                Icon(
+                                    imageVector = StreamFlixIcons.LiveTv,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sign in with Jio Number", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                     }
                 }
             }
@@ -1169,6 +1316,7 @@ fun PlaylistsScreen(
 
             items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
                 val isStalker = playlist.sourceType == PlaylistSourceType.STALKER_PORTAL
+                val isJioTv = playlist.sourceType == PlaylistSourceType.JIOTV
                 val cardSyncProgress = uiState.sourceSyncProgress?.takeIf {
                     uiState.isImportingPlaylist && it.refreshingPlaylistId == playlist.id
                 }
@@ -1205,6 +1353,7 @@ fun PlaylistsScreen(
                         ) {
                             val badgeAccent = when {
                                 !playlist.isActive -> MutedText
+                                isJioTv -> Color(0xFF0A66FF)
                                 isStalker -> KidsBlue
                                 else -> NetflixCrimson
                             }
@@ -1216,7 +1365,11 @@ fun PlaylistsScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = if (isStalker) StreamFlixIcons.Dns else StreamFlixIcons.PlaylistPlay,
+                                        imageVector = when {
+                                            isJioTv -> StreamFlixIcons.LiveTv
+                                            isStalker -> StreamFlixIcons.Dns
+                                            else -> StreamFlixIcons.PlaylistPlay
+                                        },
                                         contentDescription = null,
                                         tint = badgeAccent,
                                         modifier = Modifier.size(24.dp)
@@ -1233,14 +1386,14 @@ fun PlaylistsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isStalker) {
-                                        buildString {
+                                    text = when {
+                                        isJioTv -> "JioTV Live · ${uiState.jioTvSession.maskedMobileNumber.ifBlank { "OTP Account" }}"
+                                        isStalker -> buildString {
                                             append("MAC ${playlist.macAddress}")
                                             if (playlist.serialNumber.isNotBlank()) append(" · SN ${playlist.serialNumber}")
                                             append(" · ${playlist.sourceUrl}")
                                         }
-                                    } else {
-                                        playlist.sourceUrl
+                                        else -> playlist.sourceUrl
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedText,
@@ -1260,7 +1413,19 @@ fun PlaylistsScreen(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
-                                    if (isStalker) {
+                                    if (isJioTv) {
+                                        Surface(
+                                            color = Color(0xFF0A66FF).copy(alpha = 0.2f),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "JIOTV LIVE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF28B5F6),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (isStalker) {
                                         Surface(
                                             color = KidsBlue.copy(alpha = 0.18f),
                                             shape = RoundedCornerShape(4.dp)

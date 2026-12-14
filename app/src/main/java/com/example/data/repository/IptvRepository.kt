@@ -7,6 +7,9 @@ import com.example.data.backup.AutoRefreshPolicy
 import com.example.data.backup.BackupExportSummary
 import com.example.data.backup.BackupRestoreSummary
 import com.example.data.backup.StreamFlixBackupManager
+import com.example.data.jiotv.JioTvClient
+import com.example.data.jiotv.JioTvSession
+import com.example.data.jiotv.JioTvSessionStore
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDao
 import com.example.data.model.AppSettings
@@ -70,13 +73,15 @@ data class CatalogSyncSummary(
 class IptvRepository(
     private val context: Context,
     private val dao: StreamFlixDao,
-    val settingsStore: SettingsDataStore
+    val settingsStore: SettingsDataStore,
+    val jioTvSessionStore: JioTvSessionStore = JioTvSessionStore(context)
 ) {
     private val httpClient = AppHttpClient.shared.newBuilder()
         .readTimeout(40, TimeUnit.SECONDS)
         .build()
 
     private val stalkerClient = StalkerPortalClient()
+    private val jioTvClient = JioTvClient()
 
     val playlists: Flow<List<PlaylistEntity>> = dao.observePlaylists()
     val activeMediaItems: Flow<List<MediaItemEntity>> = dao.observeActiveMediaItems()
@@ -84,6 +89,7 @@ class IptvRepository(
     val continueWatching: Flow<List<MediaItemEntity>> = dao.observeContinueWatching()
     val activeGroups: Flow<List<String>> = dao.observeActiveGroups()
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
+    val jioTvSession: Flow<JioTvSession> = jioTvSessionStore.sessionFlow
 
     suspend fun removeBuiltInStarterPlaylists() {
         withContext(Dispatchers.IO) {
@@ -257,6 +263,26 @@ class IptvRepository(
         forceRefresh: Boolean = false
     ): Result<MediaItemEntity> =
         withContext(Dispatchers.IO) {
+            if (item.isJioTvChannel) {
+                return@withContext runCatching {
+                    val session = jioTvSessionStore.getSessionOnce()
+                    var latestRefreshed: JioTvSession? = null
+                    val resolved = jioTvClient.resolveLiveStreamUrl(
+                        session = session,
+                        channelId = item.stalkerMovieId
+                    ) { refreshed ->
+                        latestRefreshed = refreshed
+                    }
+                    latestRefreshed?.let { refreshed ->
+                        jioTvSessionStore.updateAuthToken(refreshed.authToken, refreshed.ssoToken)
+                    }
+                    item.copy(
+                        streamUrl = resolved.streamUrl,
+                        userAgent = resolved.userAgent,
+                        extraHeaders = resolved.serializedHeaders()
+                    )
+                }
+            }
             if (!item.isStalkerDynamicLink) {
                 return@withContext Result.success(item)
             }
@@ -293,6 +319,70 @@ class IptvRepository(
                 }
             }
         }
+
+    // --- JioTV OTP Login, Channel Guide Sync & Sign-Out ---
+
+    suspend fun sendJioTvOtp(mobileNumber: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            jioTvClient.sendOtp(mobileNumber)
+        }
+    }
+
+    suspend fun verifyJioTvOtpAndSync(
+        mobileNumber: String,
+        otp: String,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            onProgress(0.10f, "Verifying JioTV OTP…", 0)
+            val deviceId = jioTvSessionStore.getOrCreateDeviceId()
+            val session = jioTvClient.verifyOtp(mobileNumber, otp, deviceId)
+            jioTvSessionStore.saveSession(session)
+            syncJioTvChannelsWithSession(session, onProgress)
+        }
+    }
+
+    suspend fun syncJioTvChannels(
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit = { _, _, _ -> }
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = jioTvSessionStore.getSessionOnce()
+            require(session.isLoggedIn) {
+                "Sign in with your Jio mobile number to sync JioTV channels."
+            }
+            syncJioTvChannelsWithSession(session, onProgress)
+        }
+    }
+
+    private suspend fun syncJioTvChannelsWithSession(
+        session: JioTvSession,
+        onProgress: (fraction: Float, stage: String, stepIndex: Int) -> Unit
+    ): Int {
+        val existingJio = dao.getAllPlaylistsOnce().firstOrNull { it.sourceType == PlaylistSourceType.JIOTV }
+        val playlistId = existingJio?.id ?: dao.insertPlaylist(
+            PlaylistEntity(
+                name = "JioTV Live",
+                sourceUrl = "jiotv://live",
+                sourceType = PlaylistSourceType.JIOTV,
+                isBuiltIn = false,
+                isActive = true
+            )
+        )
+        val channels = jioTvClient.fetchChannels(playlistId, session, onProgress)
+        onProgress(0.90f, "Saving ${channels.size} JioTV channels…", 2)
+        dao.replacePlaylistItems(playlistId, channels)
+        onProgress(1.0f, "JioTV live guide ready!", 2)
+        return channels.size
+    }
+
+    suspend fun logoutJioTv(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            jioTvSessionStore.clearSession()
+            dao.getAllPlaylistsOnce()
+                .filter { it.sourceType == PlaylistSourceType.JIOTV }
+                .forEach { dao.deletePlaylist(it.id) }
+        }
+    }
 
     suspend fun importPlaylistFromRawText(
         name: String,
@@ -370,6 +460,16 @@ class IptvRepository(
         runCatching {
             val playlist = dao.getPlaylistById(playlistId)
                 ?: throw IllegalStateException("Playlist not found.")
+
+            if (playlist.sourceType == PlaylistSourceType.JIOTV) {
+                val count = syncJioTvChannels(onProgress).getOrThrow()
+                return@runCatching CatalogSyncSummary(
+                    totalCount = count,
+                    liveCount = count,
+                    movieCount = 0,
+                    seriesCount = 0
+                )
+            }
 
             if (playlist.sourceType == PlaylistSourceType.STALKER_PORTAL) {
                 val syncResult = stalkerClient.syncCatalog(playlist.toStalkerCredentials(), playlistId, onProgress)
@@ -545,7 +645,8 @@ class IptvRepository(
 
     suspend fun exportBackupToJson(targetUri: Uri?): Result<BackupExportSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val currentPlaylists = dao.getAllPlaylistsOnce().filterNot { it.isBuiltIn }
+            val currentPlaylists = dao.getAllPlaylistsOnce()
+                .filterNot { it.isBuiltIn || it.sourceType == PlaylistSourceType.JIOTV }
             val currentSettings = settingsStore.settingsFlow.first()
             val jsonText = StreamFlixBackupManager.serializeBackup(currentPlaylists, currentSettings)
             val suggestedName = StreamFlixBackupManager.buildSuggestedFileName()

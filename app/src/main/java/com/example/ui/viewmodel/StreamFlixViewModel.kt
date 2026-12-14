@@ -4,6 +4,10 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.jiotv.JioDeviceLimitException
+import com.example.data.jiotv.JioTvLoginStep
+import com.example.data.jiotv.JioTvMetadata
+import com.example.data.jiotv.JioTvSession
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.StreamFlixDatabase
 import com.example.data.model.AppSettings
@@ -111,6 +115,12 @@ data class StreamFlixUiState(
     val hasCompletedInitialProfilePick: Boolean = false,
     val qrSyncSession: QrSyncSessionState = QrSyncSessionState(),
     val syncedPhoneCredentialsDraft: PhoneSyncedMacCredentials? = null,
+    val jioTvSession: JioTvSession = JioTvSession(),
+    val showJioTvLoginDialog: Boolean = false,
+    val jioTvLoginStep: JioTvLoginStep = JioTvLoginStep.PHONE_ENTRY,
+    val jioTvPendingMobile: String = "",
+    val jioTvBusy: Boolean = false,
+    val jioTvError: String? = null,
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 ) {
@@ -119,6 +129,9 @@ data class StreamFlixUiState(
 
     val continueWatchingSeries: List<MediaItemEntity>
         get() = continueWatching.filter { it.contentType == ContentType.SERIES }
+
+    val jioTvLiveChannels: List<MediaItemEntity>
+        get() = liveItems.filter { it.isJioTvChannel }
 }
 
 private data class LocalInteractionState(
@@ -147,6 +160,11 @@ private data class LocalInteractionState(
     val showProfilePicker: Boolean = true,
     val hasCompletedInitialProfilePick: Boolean = false,
     val syncedPhoneCredentialsDraft: PhoneSyncedMacCredentials? = null,
+    val showJioTvLoginDialog: Boolean = false,
+    val jioTvLoginStep: JioTvLoginStep = JioTvLoginStep.PHONE_ENTRY,
+    val jioTvPendingMobile: String = "",
+    val jioTvBusy: Boolean = false,
+    val jioTvError: String? = null,
     val statusMessage: String? = null
 )
 
@@ -205,8 +223,9 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     // Pre-compute favorite channels off the main thread, decoupled from local UI/focus events
     private val catalogWithSettingsFlow = combine(
         catalogFlow,
-        repository.settings
-    ) { catalog, settings ->
+        repository.settings,
+        repository.jioTvSession
+    ) { catalog, settings, jioSession ->
         val favoriteLiveChannels = if (settings.favoriteChannelKeys.isEmpty()) {
             emptyList()
         } else {
@@ -215,6 +234,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         CatalogWithSettings(
             catalog = catalog,
             settings = settings,
+            jioTvSession = jioSession,
             favoriteLiveChannels = favoriteLiveChannels
         )
     }.flowOn(Dispatchers.Default)
@@ -281,6 +301,12 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             hasCompletedInitialProfilePick = local.hasCompletedInitialProfilePick,
             qrSyncSession = qrSession,
             syncedPhoneCredentialsDraft = local.syncedPhoneCredentialsDraft,
+            jioTvSession = combined.jioTvSession,
+            showJioTvLoginDialog = local.showJioTvLoginDialog,
+            jioTvLoginStep = local.jioTvLoginStep,
+            jioTvPendingMobile = local.jioTvPendingMobile,
+            jioTvBusy = local.jioTvBusy,
+            jioTvError = local.jioTvError,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -654,6 +680,39 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun resolveAndPlayBuiltIn(item: MediaItemEntity, forceRefresh: Boolean = false) {
         activePlayResolveJob?.cancel()
+        if (item.isJioTvChannel) {
+            if (!uiState.value.jioTvSession.isLoggedIn) {
+                openJioTvLoginDialog()
+                localState.update {
+                    it.copy(statusMessage = "Sign in with your Jio number to watch ${item.title}.")
+                }
+                return
+            }
+            activePlayResolveJob = viewModelScope.launch {
+                localState.update { it.copy(isResolvingStream = true, externalChooserItem = null) }
+                val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
+                resolved.fold(
+                    onSuccess = { playable ->
+                        localState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                previousLiveChannelId = updatedPreviousLiveId(it, playable),
+                                activePlayerItem = playable
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        localState.update {
+                            it.copy(
+                                isResolvingStream = false,
+                                statusMessage = err.localizedMessage ?: "Unable to start JioTV channel stream."
+                            )
+                        }
+                    }
+                )
+            }
+            return
+        }
         if (!item.isStalkerDynamicLink) {
             localState.update {
                 it.copy(
@@ -699,25 +758,55 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun refreshActiveStreamForRetry(item: MediaItemEntity) {
-        if (!item.isStalkerDynamicLink) return
+    fun refreshActiveStreamForRetry(
+        item: MediaItemEntity,
+        onFailure: (String) -> Unit = {}
+    ) {
+        if (!item.isStalkerDynamicLink && !item.isJioTvChannel) return
         activePlayResolveJob?.cancel()
         activePlayResolveJob = viewModelScope.launch {
             val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = true)
-            resolved.onSuccess { refreshed ->
-                localState.update { state ->
-                    if (state.activePlayerItem?.id == item.id) {
-                        state.copy(activePlayerItem = refreshed)
-                    } else {
-                        state
+            resolved.fold(
+                onSuccess = { refreshed ->
+                    localState.update { state ->
+                        if (state.activePlayerItem?.id == item.id) {
+                            state.copy(activePlayerItem = refreshed)
+                        } else {
+                            state
+                        }
                     }
+                },
+                onFailure = { err ->
+                    val message = err.localizedMessage ?: "Failed to refresh stream link."
+                    localState.update { state ->
+                        state.copy(statusMessage = message)
+                    }
+                    onFailure(message)
                 }
-            }
+            )
         }
     }
 
     private fun resolveAndLaunchExternal(item: MediaItemEntity, packageName: String?) {
         viewModelScope.launch {
+            if (item.isJioTvChannel) {
+                if (!uiState.value.jioTvSession.isLoggedIn) {
+                    openJioTvLoginDialog()
+                    return@launch
+                }
+                localState.update { it.copy(isResolvingStream = true) }
+                val res = repository.resolveStreamItemForPlayback(item)
+                localState.update { it.copy(isResolvingStream = false) }
+                res.fold(
+                    onSuccess = { playable -> launchExternalPlayerDirect(playable, packageName) },
+                    onFailure = { err ->
+                        localState.update {
+                            it.copy(statusMessage = err.localizedMessage ?: "Could not resolve JioTV stream.")
+                        }
+                    }
+                )
+                return@launch
+            }
             val playable = if (item.isStalkerDynamicLink) {
                 localState.update { it.copy(isResolvingStream = true) }
                 val res = repository.resolveStreamItemForPlayback(item).getOrDefault(item)
@@ -1583,6 +1672,191 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    // --- JioTV Account OTP Login, Channel Guide Sync & Logout ---
+
+    fun openJioTvLoginDialog() {
+        val currentSession = uiState.value.jioTvSession
+        localState.update {
+            it.copy(
+                showJioTvLoginDialog = true,
+                jioTvError = null,
+                jioTvBusy = false,
+                jioTvLoginStep = if (currentSession.isLoggedIn) {
+                    JioTvLoginStep.SIGNED_IN
+                } else {
+                    JioTvLoginStep.PHONE_ENTRY
+                },
+                jioTvPendingMobile = currentSession.mobileNumber.ifBlank { it.jioTvPendingMobile }
+            )
+        }
+    }
+
+    fun dismissJioTvLoginDialog() {
+        localState.update {
+            it.copy(
+                showJioTvLoginDialog = false,
+                jioTvBusy = false,
+                jioTvError = null
+            )
+        }
+    }
+
+    fun resetJioTvLoginToPhoneEntry() {
+        localState.update {
+            it.copy(
+                jioTvLoginStep = JioTvLoginStep.PHONE_ENTRY,
+                jioTvError = null
+            )
+        }
+    }
+
+    fun sendJioTvOtp(rawMobileNumber: String) {
+        val normalized = JioTvMetadata.normalizeIndianMobile(rawMobileNumber)
+        if (!JioTvMetadata.isValidIndianMobile(normalized)) {
+            localState.update {
+                it.copy(jioTvError = "Enter a valid 10-digit Jio mobile number (starts with 6–9).")
+            }
+            return
+        }
+        viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    jioTvBusy = true,
+                    jioTvError = null,
+                    jioTvPendingMobile = normalized
+                )
+            }
+            val result = repository.sendJioTvOtp(normalized)
+            result.fold(
+                onSuccess = {
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            jioTvError = null,
+                            jioTvLoginStep = JioTvLoginStep.OTP_VERIFICATION
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            jioTvError = err.localizedMessage ?: "Failed to send OTP to +91 $normalized."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun verifyJioTvOtp(rawOtp: String) {
+        val mobile = localState.value.jioTvPendingMobile
+        val cleanOtp = rawOtp.filter { it.isDigit() }
+        if (!JioTvMetadata.isValidOtp(cleanOtp)) {
+            localState.update { it.copy(jioTvError = "Enter the 6-digit OTP received via SMS.") }
+            return
+        }
+        viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    jioTvBusy = true,
+                    jioTvError = null,
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting("JioTV Live", isMacPortal = false)
+                )
+            }
+            val result = repository.verifyJioTvOtpAndSync(mobile, cleanOtp) { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            jioTvError = null,
+                            jioTvLoginStep = JioTvLoginStep.SIGNED_IN,
+                            showJioTvLoginDialog = false,
+                            isImportingPlaylist = false,
+                            sourceSyncProgress = null,
+                            statusMessage = "JioTV connected · Loaded $count live channels!"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val step = if (err is JioDeviceLimitException) {
+                        JioTvLoginStep.DEVICE_LIMIT_REACHED
+                    } else {
+                        JioTvLoginStep.OTP_VERIFICATION
+                    }
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            jioTvLoginStep = step,
+                            jioTvError = err.localizedMessage ?: "OTP verification failed.",
+                            isImportingPlaylist = false,
+                            sourceSyncProgress = null
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun syncJioTvChannels() {
+        viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    jioTvBusy = true,
+                    jioTvError = null,
+                    isImportingPlaylist = true,
+                    sourceSyncProgress = SourceSyncProgress.starting("JioTV Live", isMacPortal = false)
+                )
+            }
+            val result = repository.syncJioTvChannels { fraction, stage, step ->
+                updateSyncProgress(fraction, stage, step)
+            }
+            result.fold(
+                onSuccess = { count ->
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            isImportingPlaylist = false,
+                            sourceSyncProgress = null,
+                            statusMessage = "Synced $count JioTV live channels."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localState.update {
+                        it.copy(
+                            jioTvBusy = false,
+                            jioTvError = err.localizedMessage ?: "Could not sync JioTV channels.",
+                            isImportingPlaylist = false,
+                            sourceSyncProgress = null,
+                            statusMessage = err.localizedMessage ?: "Could not sync JioTV channels."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun logoutJioTv() {
+        viewModelScope.launch {
+            localState.update { it.copy(jioTvBusy = true, jioTvError = null) }
+            repository.logoutJioTv()
+            localState.update {
+                it.copy(
+                    jioTvBusy = false,
+                    jioTvLoginStep = JioTvLoginStep.PHONE_ENTRY,
+                    jioTvPendingMobile = "",
+                    showJioTvLoginDialog = false,
+                    statusMessage = "Signed out of JioTV."
+                )
+            }
+        }
+    }
+
     private data class CatalogSnapshot(
         val playlists: List<PlaylistEntity>,
         val allItems: List<MediaItemEntity>,
@@ -1600,6 +1874,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     private data class CatalogWithSettings(
         val catalog: CatalogSnapshot,
         val settings: AppSettings,
+        val jioTvSession: JioTvSession,
         val favoriteLiveChannels: List<MediaItemEntity>
     )
 }

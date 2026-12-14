@@ -85,6 +85,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.UserProfile
 import com.example.ui.components.CategoryManagerDialog
 import com.example.ui.components.ExternalPlayerChooserDialog
+import com.example.ui.components.JioTvLoginDialog
 import com.example.ui.components.NetflixSmoothMotion
 import com.example.ui.components.ParentalPinDialog
 import com.example.ui.components.QrPhoneSyncDialog
@@ -92,6 +93,7 @@ import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.StreamFlixWordmark
 import com.example.ui.components.isConfirmKey
 import com.example.ui.screens.BrowseScreen
+import com.example.ui.screens.LiveTvChannelsScreen
 import com.example.ui.screens.MediaDetailScreen
 import com.example.ui.screens.MyListScreen
 import com.example.ui.screens.PlaylistsScreen
@@ -100,6 +102,7 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
+import com.example.ui.screens.VistaarLiveTab
 import com.example.ui.screens.WhoIsWatchingScreen
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -371,6 +374,7 @@ fun StreamFlixApp(
                 }
             }
         ) { innerPadding ->
+            var requestedLiveTab by remember { mutableStateOf(VistaarLiveTab.ALL) }
             val isDashboardDestination = uiState.currentDestination == AppDestination.HOME ||
                 uiState.currentDestination == AppDestination.LIVE_TV ||
                 uiState.currentDestination == AppDestination.MOVIES ||
@@ -413,8 +417,37 @@ fun StreamFlixApp(
                         .weight(1f)
                 ) { destination ->
                     when (destination) {
+                        AppDestination.LIVE_TV -> {
+                            LiveTvChannelsScreen(
+                                uiState = uiState.copy(currentDestination = AppDestination.LIVE_TV),
+                                isWideScreen = isWideScreen,
+                                isItemLocked = { item -> viewModel.isItemLocked(item, uiState) },
+                                onPlayClick = { viewModel.requestPlay(it, forceExternal = false) },
+                                onExternalPlayClick = { viewModel.requestPlay(it, forceExternal = true) },
+                                onToggleFavoriteChannel = viewModel::toggleFavoriteChannel,
+                                onOpenJioTvLogin = viewModel::openJioTvLoginDialog,
+                                onSyncJioTv = viewModel::syncJioTvChannels,
+                                onOpenCategoryManager = viewModel::openCategoryManager,
+                                onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                                initialTab = requestedLiveTab,
+                                topOverlay = if (isWideScreen) {
+                                    {
+                                        NetflixDashboardTopBar(
+                                            currentDestination = AppDestination.LIVE_TV,
+                                            activeProfile = uiState.settings.activeProfile,
+                                            isFloatingOverHero = false,
+                                            onSelectDestination = viewModel::navigateTo,
+                                            onOpenProfiles = viewModel::openProfilePicker
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
                         AppDestination.HOME,
-                        AppDestination.LIVE_TV,
                         AppDestination.MOVIES,
                         AppDestination.SERIES -> {
                             BrowseScreen(
@@ -448,6 +481,13 @@ fun StreamFlixApp(
                                 onOpenCategoryManager = viewModel::openCategoryManager,
                                 onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
                                 onToggleUnlockSession = viewModel::requestUnlockOrRelockSession,
+                                onOpenJioTvLogin = viewModel::openJioTvLoginDialog,
+                                onSyncJioTv = viewModel::syncJioTvChannels,
+                                onNavigateToDestination = viewModel::navigateTo,
+                                onNavigateToLiveTab = { tab ->
+                                    requestedLiveTab = tab
+                                    viewModel.navigateTo(AppDestination.LIVE_TV)
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -487,6 +527,9 @@ fun StreamFlixApp(
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onOpenQrPhoneSync = viewModel::startQrPhoneSync,
                                     onConsumeSyncedPhoneDraft = viewModel::consumeSyncedPhoneCredentialsDraft,
+                                    onOpenJioTvLogin = viewModel::openJioTvLoginDialog,
+                                    onSyncJioTv = viewModel::syncJioTvChannels,
+                                    onLogoutJioTv = viewModel::logoutJioTv,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -590,7 +633,9 @@ fun StreamFlixApp(
                 item = playerItem,
                 onSaveProgress = viewModel::savePlaybackProgress,
                 onOpenExternal = { item -> viewModel.openExternalPlayerChooser(item) },
-                onRefreshStreamLink = viewModel::refreshActiveStreamForRetry,
+                onRefreshStreamLink = { item, onFailure ->
+                    viewModel.refreshActiveStreamForRetry(item, onFailure)
+                },
                 onZapLiveChannel = viewModel::zapLiveChannel,
                 onZapToChannelNumber = viewModel::zapToChannelNumber,
                 onSwitchEpisode = viewModel::switchSeriesEpisode,
@@ -648,7 +693,7 @@ fun StreamFlixApp(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Authorizing Stalker Stream",
+                                text = "Authorizing Live Stream",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = PureWhite
                             )
@@ -727,6 +772,24 @@ fun StreamFlixApp(
                 sessionState = uiState.qrSyncSession,
                 onRestartSession = viewModel::startQrPhoneSync,
                 onDismiss = viewModel::stopQrPhoneSync
+            )
+        }
+
+        // JioTV OTP Login & Account Management Dialog
+        if (uiState.showJioTvLoginDialog) {
+            JioTvLoginDialog(
+                session = uiState.jioTvSession,
+                step = uiState.jioTvLoginStep,
+                pendingMobile = uiState.jioTvPendingMobile,
+                jioChannelCount = uiState.jioTvLiveChannels.size,
+                isBusy = uiState.jioTvBusy,
+                errorMessage = uiState.jioTvError,
+                onSendOtp = viewModel::sendJioTvOtp,
+                onVerifyOtp = viewModel::verifyJioTvOtp,
+                onChangeNumber = viewModel::resetJioTvLoginToPhoneEntry,
+                onSyncChannels = viewModel::syncJioTvChannels,
+                onLogout = viewModel::logoutJioTv,
+                onDismiss = viewModel::dismissJioTvLoginDialog
             )
         }
     }

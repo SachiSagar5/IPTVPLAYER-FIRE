@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
@@ -110,6 +112,7 @@ fun SettingsScreen(
 ) {
     val settings = uiState.settings
     var profileDraft by remember(settings.profileName) { mutableStateOf(settings.profileName) }
+    var isEditingProfileName by remember { mutableStateOf(false) }
 
     val macPortals = remember(uiState.playlists) {
         uiState.playlists.filter { it.sourceType == PlaylistSourceType.STALKER_PORTAL }
@@ -244,35 +247,129 @@ fun SettingsScreen(
         // Profile Card
         item {
             SettingsCard(title = "Viewer Profile", icon = Icons.Filled.Person) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = profileDraft,
-                        onValueChange = { profileDraft = it },
-                        label = { Text("Profile Name") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = ObsidianBlack,
-                            unfocusedContainerColor = ObsidianBlack,
-                            focusedBorderColor = PureWhite,
-                            unfocusedBorderColor = SubtleBorder,
-                            focusedTextColor = PureWhite,
-                            unfocusedTextColor = PureWhite,
-                            cursorColor = NetflixCrimson
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("profile_name_input")
-                    )
-                    Button(
-                        onClick = { onSetProfileName(profileDraft) },
-                        colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = ObsidianBlack),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(52.dp)
+                if (!isEditingProfileName) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Save", style = MaterialTheme.typography.labelLarge)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Profile Name",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverText
+                            )
+                            Text(
+                                text = settings.profileName,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = PureWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("profile_name_display")
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                profileDraft = settings.profileName
+                                isEditingProfileName = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, GlassBorder),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .height(42.dp)
+                                .testTag("edit_profile_name_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit profile name",
+                                tint = PureWhite,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PureWhite
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = profileDraft,
+                            onValueChange = { profileDraft = it },
+                            label = { Text("Profile Name") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = ObsidianBlack,
+                                unfocusedContainerColor = ObsidianBlack,
+                                focusedBorderColor = PureWhite,
+                                unfocusedBorderColor = SubtleBorder,
+                                focusedTextColor = PureWhite,
+                                unfocusedTextColor = PureWhite,
+                                cursorColor = NetflixCrimson
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_name_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    profileDraft = settings.profileName
+                                    isEditingProfileName = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag("cancel_profile_name_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Cancel",
+                                    tint = SilverText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = SilverText)
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Button(
+                                onClick = {
+                                    val trimmed = profileDraft.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onSetProfileName(trimmed)
+                                        isEditingProfileName = false
+                                    }
+                                },
+                                enabled = profileDraft.trim().isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PureWhite,
+                                    contentColor = ObsidianBlack
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag("save_profile_name_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Save profile name",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                     }
                 }
             }

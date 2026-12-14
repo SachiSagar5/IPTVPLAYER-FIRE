@@ -116,7 +116,7 @@ fun VideoPlayerScreen(
     item: MediaItemEntity,
     onSaveProgress: (Long, Long, Long) -> Unit,
     onOpenExternal: (MediaItemEntity) -> Unit,
-    onRefreshStreamLink: (MediaItemEntity) -> Unit,
+    onRefreshStreamLink: (MediaItemEntity, (String) -> Unit) -> Unit,
     onZapLiveChannel: (Int) -> MediaItemEntity?,
     onZapToChannelNumber: (Int) -> MediaItemEntity?,
     onSwitchEpisode: (Int) -> MediaItemEntity?,
@@ -354,22 +354,34 @@ fun VideoPlayerScreen(
                 }
 
                 val httpCode = findHttpStatusCode(error)
+                val isDynamicStream = item.isStalkerDynamicLink || item.isJioTvChannel
+
+                // Refresh stale dynamic stream URL/token once (Stalker or JioTV) on 401/403/404/410
+                if (isDynamicStream &&
+                    !hasRefreshedToken &&
+                    (httpCode == 401 || httpCode == 403 || httpCode == 404 || httpCode == 410)
+                ) {
+                    hasRefreshedToken = true
+                    isBuffering = true
+                    errorMessage = null
+                    retryAttempt = 0
+                    showToast(
+                        if (item.isJioTvChannel) "Refreshing JioTV stream link…"
+                        else "Refreshing Stalker portal token…"
+                    )
+                    onRefreshStreamLink(item) { failMsg ->
+                        isBuffering = false
+                        errorMessage = failMsg
+                    }
+                    return
+                }
+
                 if (StreamPlayerEngine.shouldAutoRetryError(error, httpCode)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     if (item.contentType != ContentType.LIVE_TV && pos > 1000L) {
                         lastKnownPositionRef[0] = pos
                     }
-                    // Expired temporary link (401/410) -> refresh Stalker token immediately without wasting retries
-                    if ((httpCode == 401 || httpCode == 410) && item.isStalkerDynamicLink && !hasRefreshedToken) {
-                        hasRefreshedToken = true
-                        isBuffering = true
-                        errorMessage = null
-                        retryAttempt = 0
-                        showToast("Refreshing Stalker portal token…")
-                        onRefreshStreamLink(item)
-                        return
-                    }
-                    if (retryAttempt < 2) {
+                    if (!item.isJioTvChannel && retryAttempt < 2) {
                         isBuffering = true
                         errorMessage = null
                         retryAttempt += 1
@@ -383,35 +395,48 @@ fun VideoPlayerScreen(
                         )
                         return
                     }
-                    if (item.isStalkerDynamicLink && !hasRefreshedToken) {
+                    if (isDynamicStream && !hasRefreshedToken) {
                         hasRefreshedToken = true
                         isBuffering = true
                         errorMessage = null
                         retryAttempt = 0
-                        showToast("Refreshing Stalker portal token…")
-                        onRefreshStreamLink(item)
+                        showToast(
+                            if (item.isJioTvChannel) "Refreshing JioTV stream link…"
+                            else "Refreshing Stalker portal token…"
+                        )
+                        onRefreshStreamLink(item) { failMsg ->
+                            isBuffering = false
+                            errorMessage = failMsg
+                        }
                         return
                     }
                 }
 
-                // Auto-skip to next Live TV channel when a live broadcast fails to play
-                if (item.contentType == ContentType.LIVE_TV && consecutiveLiveErrorSkips < 5) {
+                // Never cascade auto-skip across channels on hard geo-block (451), not-found (404),
+                // or auth errors (401/403) — let the user see the reason and pick another channel or Retry.
+                val isHardHttpRejection = httpCode == 451 || httpCode == 404 || httpCode == 403 || httpCode == 401
+                if (item.contentType == ContentType.LIVE_TV && !isHardHttpRejection && consecutiveLiveErrorSkips < 1) {
                     val nextChannel = onZapLiveChannel(+1)
                     if (nextChannel != null && nextChannel.id != item.id) {
                         consecutiveLiveErrorSkips += 1
                         errorMessage = null
                         isBuffering = true
                         showChannelZapBanner = true
-                        showToast("Channel unavailable · Auto-skipping to ${nextChannel.title}")
+                        showToast("Channel unavailable · Switching to ${nextChannel.title}")
                         return
                     }
                 }
 
                 isBuffering = false
                 errorMessage = when (httpCode) {
-                    403 -> "Stream server denied access (HTTP 403). Your portal token may be active on another device or blocked—tap Retry or try External Player."
-                    401 -> "Stream authorization expired (HTTP 401). Tap Retry to refresh your portal session."
-                    404 -> "Stream link not found (HTTP 404). This channel or VOD item may be offline."
+                    451 -> if (item.isJioTvChannel) {
+                        "This JioTV channel is geo-restricted or unavailable in your current network region (HTTP 451). JioTV requires an Indian network connection."
+                    } else {
+                        "This stream is unavailable in your current region due to broadcaster or legal restrictions (HTTP 451). Try another channel or External Player."
+                    }
+                    403 -> "Stream server denied access (HTTP 403). Your session may be active on another device or blocked—tap Retry or try External Player."
+                    401 -> "Stream authorization expired (HTTP 401). Tap Retry to refresh your session."
+                    404 -> "Stream link not found (HTTP 404). This channel or VOD item may be offline or temporarily unavailable."
                     else -> error.localizedMessage ?: "Unable to play this stream in built-in player."
                 }
             }
@@ -464,7 +489,7 @@ fun VideoPlayerScreen(
                     lastKnownPositionRef[0] = nowPos
                 }
                 when {
-                    retryAttempt < 2 -> {
+                    !item.isJioTvChannel && retryAttempt < 2 -> {
                         retryAttempt += 1
                         showToast(
                             if (retryAttempt == 1) {
@@ -477,11 +502,17 @@ fun VideoPlayerScreen(
                         return@LaunchedEffect
                     }
 
-                    item.isStalkerDynamicLink && !hasRefreshedToken -> {
+                    (item.isStalkerDynamicLink || item.isJioTvChannel) && !hasRefreshedToken -> {
                         hasRefreshedToken = true
                         retryAttempt = 0
-                        showToast("Buffering stalled · Refreshing portal link…")
-                        onRefreshStreamLink(item)
+                        showToast(
+                            if (item.isJioTvChannel) "Buffering stalled · Refreshing JioTV link…"
+                            else "Buffering stalled · Refreshing portal link…"
+                        )
+                        onRefreshStreamLink(item) { failMsg ->
+                            isBuffering = false
+                            errorMessage = failMsg
+                        }
                         return@LaunchedEffect
                     }
 
@@ -1262,10 +1293,13 @@ fun VideoPlayerScreen(
                                 errorMessage = null
                                 isBuffering = true
                                 consecutiveLiveErrorSkips = 0
-                                if (item.isStalkerDynamicLink) {
+                                if (item.isStalkerDynamicLink || item.isJioTvChannel) {
                                     hasRefreshedToken = false
                                     retryAttempt = 0
-                                    onRefreshStreamLink(item)
+                                    onRefreshStreamLink(item) { failMsg ->
+                                        isBuffering = false
+                                        errorMessage = failMsg
+                                    }
                                 } else {
                                     retryAttempt = (retryAttempt + 1) % 3
                                 }

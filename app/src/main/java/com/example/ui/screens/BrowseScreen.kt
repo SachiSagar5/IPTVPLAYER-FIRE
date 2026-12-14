@@ -60,6 +60,8 @@ import com.example.ui.components.NetflixHeroBillboard
 import com.example.ui.components.NetflixSwimlaneHeader
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.Top10LiveRow
+import com.example.ui.components.VistaarDashboardHubSection
+import com.example.ui.components.VistaarDashboardLiveRail
 import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.theme.CrimsonBright
 import com.example.ui.theme.CrimsonDeep
@@ -96,6 +98,10 @@ fun BrowseScreen(
     onOpenCategoryManager: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onToggleUnlockSession: () -> Unit,
+    onOpenJioTvLogin: () -> Unit = {},
+    onSyncJioTv: () -> Unit = {},
+    onNavigateToDestination: (AppDestination) -> Unit = {},
+    onNavigateToLiveTab: (VistaarLiveTab) -> Unit = {},
     modifier: Modifier = Modifier,
     screenHeight: Dp = 540.dp,
     topOverlay: (@Composable () -> Unit)? = null
@@ -193,7 +199,9 @@ fun BrowseScreen(
             EmptyCatalogView(
                 destination = destination,
                 hasAnyCatalogItems = uiState.allItems.isNotEmpty(),
+                isJioLoggedIn = uiState.jioTvSession.isLoggedIn,
                 onOpenPlaylists = onOpenPlaylists,
+                onOpenJioTvLogin = onOpenJioTvLogin,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -400,6 +408,54 @@ fun BrowseScreen(
                     compact = true,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
                 )
+            }
+        }
+
+        // Vistaar-Inspired Dashboard Quick-Hub + JioTV Account Banner + Live Quick-Tune Rail
+        if (destination == AppDestination.HOME) {
+            item(key = "vistaar_dashboard_hub", contentType = "vistaar_hub") {
+                val hdLiveCount = remember(uiState.liveItems) {
+                    uiState.liveItems.count {
+                        it.ratingLabel.equals("HD", ignoreCase = true) ||
+                            it.title.contains(" HD", ignoreCase = true) ||
+                            it.title.endsWith("HD")
+                    }
+                }
+                VistaarDashboardHubSection(
+                    jioSession = uiState.jioTvSession,
+                    liveChannelCount = uiState.liveItems.size,
+                    jioChannelCount = uiState.jioTvLiveChannels.size,
+                    hdChannelCount = hdLiveCount,
+                    favoriteChannelCount = uiState.favoriteLiveChannels.size,
+                    movieCount = uiState.movieItems.size,
+                    seriesCount = uiState.seriesGroups.size,
+                    isSyncing = uiState.isImportingPlaylist || uiState.jioTvBusy,
+                    onOpenJioTvLogin = onOpenJioTvLogin,
+                    onSyncJioTv = onSyncJioTv,
+                    onNavigateToDestination = onNavigateToDestination,
+                    onNavigateToLiveTab = onNavigateToLiveTab
+                )
+            }
+
+            if (uiState.liveItems.isNotEmpty() && uiState.selectedCategoryFilter == null) {
+                item(key = "vistaar_dashboard_live_rail", contentType = "swimlane") {
+                    val quickLiveChannels = remember(uiState.liveItems, uiState.jioTvLiveChannels) {
+                        if (uiState.jioTvLiveChannels.isNotEmpty()) {
+                            (uiState.jioTvLiveChannels.take(16) + uiState.liveItems.filterNot { it.isJioTvChannel }.take(8))
+                        } else {
+                            uiState.liveItems.take(20)
+                        }
+                    }
+                    VistaarDashboardLiveRail(
+                        channels = quickLiveChannels,
+                        favoriteChannelKeys = favoriteChannelKeys,
+                        isItemLocked = isItemLocked,
+                        onChannelClick = { onPlayClick(it) },
+                        onChannelFocused = { onCardFocused(it) },
+                        onToggleFavorite = onToggleFavoriteChannel,
+                        onOpenFullGuide = { onNavigateToLiveTab(VistaarLiveTab.ALL) }
+                    )
+                }
             }
         }
 
@@ -891,7 +947,9 @@ fun BrowseScreen(
 private fun EmptyCatalogView(
     destination: AppDestination,
     hasAnyCatalogItems: Boolean,
+    isJioLoggedIn: Boolean,
     onOpenPlaylists: () -> Unit,
+    onOpenJioTvLogin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val (headline, subtitle, buttonLabel) = when {
@@ -907,12 +965,12 @@ private fun EmptyCatalogView(
         )
         hasAnyCatalogItems && destination == AppDestination.LIVE_TV -> Triple(
             "No Live TV Channels Found",
-            "Your active sources do not contain Live TV channels. Open Sources to add or enable a Live TV portal or M3U link.",
+            "Sign in with your Jio number or connect a Live TV M3U / MAC portal to start watching.",
             "Manage Sources"
         )
         else -> Triple(
-            "Your StreamFlix Catalog Is Empty",
-            "Connect an M3U/M3U8 link or Stalker MAG Portal to browse Live TV, Movies, and Series.",
+            "Welcome to StreamFlix",
+            "Sign in with your Jio mobile number for instant JioTV Live channels, or connect an M3U / Stalker MAG Portal.",
             "Add M3U or Stalker Portal"
         )
     }
@@ -1031,6 +1089,30 @@ private fun EmptyCatalogView(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    if (!isJioLoggedIn && (destination == AppDestination.HOME || destination == AppDestination.LIVE_TV)) {
+                        Button(
+                            onClick = onOpenJioTvLogin,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF0A66FF),
+                                contentColor = PureWhite
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("empty_jiotv_signin_button")
+                        ) {
+                            Icon(
+                                imageVector = StreamFlixIcons.LiveTv,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Sign in with JioTV (OTP)", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
                     Button(
                         onClick = onOpenPlaylists,
                         colors = ButtonDefaults.buttonColors(
@@ -1040,6 +1122,7 @@ private fun EmptyCatalogView(
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
                         modifier = Modifier
+                            .fillMaxWidth()
                             .height(50.dp)
                             .testTag("empty_add_m3u_button")
                     ) {
