@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
+import com.example.data.jiotv.JioTvAvailabilityHelper
+import com.example.data.jiotv.JioTvAvailabilityState
 import com.example.data.jiotv.JioTvMetadata
 import com.example.data.model.CatalogPriority
 import com.example.data.model.MediaItemEntity
@@ -135,6 +137,9 @@ fun LiveTvChannelsScreen(
     onOpenPlaylists: () -> Unit,
     onNavigateHome: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onToggleHideUnavailable: () -> Unit = {},
+    onStartAvailabilityCheck: () -> Unit = {},
+    onRecheckAvailability: () -> Unit = {},
     modifier: Modifier = Modifier,
     initialTab: VistaarLiveTab = VistaarLiveTab.ALL,
     topOverlay: (@Composable () -> Unit)? = null
@@ -142,6 +147,14 @@ fun LiveTvChannelsScreen(
     val favoriteKeys = uiState.settings.favoriteChannelKeys
     val hiddenCategories = uiState.settings.hiddenCategories
     val pinnedCategories = uiState.settings.pinnedCategories
+    val jioAvailability = uiState.jioTvAvailability
+
+    // Auto-start Vistaar-style background JioTV availability scan whenever signed in with JioTV channels
+    LaunchedEffect(uiState.jioTvSession.isLoggedIn, uiState.jioTvLiveChannels.size) {
+        if (uiState.jioTvSession.isLoggedIn && uiState.jioTvLiveChannels.isNotEmpty()) {
+            onStartAvailabilityCheck()
+        }
+    }
 
     val defaultTab = remember(initialTab, uiState.jioTvLiveChannels.size) {
         if (initialTab == VistaarLiveTab.ALL && uiState.jioTvLiveChannels.isNotEmpty()) {
@@ -180,8 +193,8 @@ fun LiveTvChannelsScreen(
         }
     }
 
-    val tabScopedChannels = remember(visibleLiveItems, activeTab, favoriteKeys) {
-        when (activeTab) {
+    val tabScopedChannels = remember(visibleLiveItems, activeTab, favoriteKeys, jioAvailability) {
+        val scoped = when (activeTab) {
             VistaarLiveTab.ALL -> visibleLiveItems
             VistaarLiveTab.JIOTV -> visibleLiveItems.filter { it.isJioTvChannel }
             VistaarLiveTab.HD -> visibleLiveItems.filter {
@@ -192,6 +205,7 @@ fun LiveTvChannelsScreen(
             VistaarLiveTab.FAVORITES -> visibleLiveItems.filter { it.favoriteChannelKey() in favoriteKeys }
             VistaarLiveTab.IPTV -> visibleLiveItems.filterNot { it.isJioTvChannel }
         }
+        JioTvAvailabilityHelper.filterAndPrioritizeChannels(scoped, jioAvailability)
     }
 
     val genreCounts = remember(tabScopedChannels) {
@@ -263,7 +277,7 @@ fun LiveTvChannelsScreen(
     ) {
         topOverlay?.invoke()
 
-        // Vistaar Floating Top Bar (Brand | Center Floating Pill Tabs | Status + Clock + Refresh + Settings)
+        // Vistaar Floating Top Bar (Brand | Center Floating Pill Tabs | Checking X/N + Clock + Refresh + Settings)
         VistaarHeaderNavigationBar(
             activeTab = activeTab,
             isWideScreen = isWideScreen,
@@ -272,6 +286,7 @@ fun LiveTvChannelsScreen(
             visibleCount = filteredChannels.size,
             totalCount = visibleLiveItems.size,
             jioLoggedIn = uiState.jioTvSession.isLoggedIn,
+            jioAvailability = jioAvailability,
             onNavigateHome = onNavigateHome,
             onToggleSearch = {
                 searchExpanded = !searchExpanded
@@ -282,6 +297,7 @@ fun LiveTvChannelsScreen(
                 selectedGenre = null
                 selectedLanguage = null
             },
+            onToggleHideUnavailable = onToggleHideUnavailable,
             onRefreshClick = {
                 if (uiState.jioTvSession.isLoggedIn) onSyncJioTv() else onOpenJioTvLogin()
             },
@@ -356,6 +372,58 @@ fun LiveTvChannelsScreen(
                 compact = true,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
+        }
+
+        // Clear India-network notice when JioTV Akamai CDN returns HTTP 451 (e.g., cloud preview emulator or non-India IP)
+        if (uiState.jioTvSession.isLoggedIn &&
+            jioAvailability.isGeoBlocked &&
+            (activeTab == VistaarLiveTab.JIOTV || activeTab == VistaarLiveTab.ALL)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF2B2010),
+                border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isWideScreen) 24.dp else 14.dp, vertical = 4.dp)
+                    .testTag("vistaar_geoblock_notice_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "JioTV requires an Indian network (HTTP 451)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFFFCC80)
+                        )
+                        Text(
+                            text = "Your Jio account & guide are working, but this cloud preview or non-India IP is geo-blocked by Jio. Export and install the APK on an Android device in India to stream live.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = VistaarTextSecondary
+                        )
+                    }
+                    Surface(
+                        onClick = onRecheckAvailability,
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFFFB74D).copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("vistaar_geoblock_recheck_button")
+                    ) {
+                        Text(
+                            text = "Re-check",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFFFCC80),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // Empty JioTV tab -> Sign-In Prompt
@@ -442,6 +510,7 @@ fun LiveTvChannelsScreen(
                                 key = { _, ch -> "vlive_${ch.id}" }
                             ) { index, channel ->
                                 val isSelected = previewChannel?.id == channel.id
+                                val chId = channel.stalkerMovieId.trim()
                                 VistaarNumberedChannelRow(
                                     indexNumber = index + 1,
                                     channel = channel,
@@ -449,6 +518,8 @@ fun LiveTvChannelsScreen(
                                     isSelected = isSelected,
                                     isLocked = isItemLocked(channel),
                                     isFavorite = channel.favoriteChannelKey() in favoriteKeys,
+                                    isVerifiedLive = channel.isJioTvChannel && chId in jioAvailability.playableChannelIds,
+                                    isMarkedOffline = channel.isJioTvChannel && chId in jioAvailability.unavailableChannelIds,
                                     onFocused = { focusedChannelId = channel.id },
                                     onClick = {
                                         if (isSelected) {
@@ -550,6 +621,7 @@ fun LiveTvChannelsScreen(
                             key = { _, ch -> "vlive_m_${ch.id}" }
                         ) { index, channel ->
                             val isSelected = previewChannel?.id == channel.id
+                            val chId = channel.stalkerMovieId.trim()
                             VistaarNumberedChannelRow(
                                 indexNumber = index + 1,
                                 channel = channel,
@@ -557,6 +629,8 @@ fun LiveTvChannelsScreen(
                                 isSelected = isSelected,
                                 isLocked = isItemLocked(channel),
                                 isFavorite = channel.favoriteChannelKey() in favoriteKeys,
+                                isVerifiedLive = channel.isJioTvChannel && chId in jioAvailability.playableChannelIds,
+                                isMarkedOffline = channel.isJioTvChannel && chId in jioAvailability.unavailableChannelIds,
                                 onFocused = { focusedChannelId = channel.id },
                                 onClick = {
                                     if (isSelected) {
@@ -596,9 +670,11 @@ private fun VistaarHeaderNavigationBar(
     visibleCount: Int,
     totalCount: Int,
     jioLoggedIn: Boolean,
+    jioAvailability: JioTvAvailabilityState,
     onNavigateHome: () -> Unit,
     onToggleSearch: () -> Unit,
     onSelectTab: (VistaarLiveTab) -> Unit,
+    onToggleHideUnavailable: () -> Unit,
     onRefreshClick: () -> Unit,
     onSettingsClick: () -> Unit
 ) {
@@ -705,16 +781,39 @@ private fun VistaarHeaderNavigationBar(
                 }
             }
 
-            // Right Status Counter + Ticking Clock + Circular Refresh + Circular Settings
+            // Right Vistaar Checking X/N Status + Ticking Clock + Circular Refresh + Circular Settings
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "$visibleCount/$totalCount",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VistaarTextMuted
-                )
+                val statusLabel = when {
+                    jioAvailability.isGeoBlocked -> "India IP needed"
+                    jioAvailability.isChecking && jioAvailability.totalCount > 0 ->
+                        "Checking ${jioAvailability.checkedCount}/${jioAvailability.totalCount}"
+                    jioAvailability.unavailableCount > 0 && jioAvailability.hideUnavailable ->
+                        "$visibleCount live"
+                    jioAvailability.unavailableCount > 0 ->
+                        "$visibleCount/$totalCount (all)"
+                    else -> "$visibleCount/$totalCount"
+                }
+                val statusColor = when {
+                    jioAvailability.isGeoBlocked -> Color(0xFFFFB74D)
+                    jioAvailability.isChecking -> VistaarTextSecondary
+                    else -> VistaarTextMuted
+                }
+                Surface(
+                    onClick = onToggleHideUnavailable,
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier.testTag("vistaar_availability_status_button")
+                ) {
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
                 Text(
                     text = clockText,
                     style = MaterialTheme.typography.labelLarge.copy(
@@ -831,6 +930,46 @@ private fun VistaarHeaderNavigationBar(
                             tint = if (jioLoggedIn) VistaarTextSecondary else VistaarJioCyan,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+
+            // Compact mobile availability strip matching Vistaar's Checking X/N status
+            if (jioLoggedIn && (jioAvailability.isChecking || jioAvailability.unavailableCount > 0 || jioAvailability.isGeoBlocked)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    val mobileStatus = when {
+                        jioAvailability.isGeoBlocked -> "JioTV requires an Indian network/IP"
+                        jioAvailability.isChecking && jioAvailability.totalCount > 0 ->
+                            "Checking ${jioAvailability.checkedCount}/${jioAvailability.totalCount} · ${jioAvailability.playableCount} live"
+                        else ->
+                            "${jioAvailability.playableCount} verified live · ${jioAvailability.unavailableCount} offline"
+                    }
+                    Text(
+                        text = mobileStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (jioAvailability.isGeoBlocked) Color(0xFFFFB74D) else VistaarTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (jioAvailability.unavailableCount > 0) {
+                        Surface(
+                            onClick = onToggleHideUnavailable,
+                            shape = RoundedCornerShape(6.dp),
+                            color = VistaarSubtleSurface,
+                            modifier = Modifier.testTag("vistaar_availability_status_button")
+                        ) {
+                            Text(
+                                text = if (jioAvailability.hideUnavailable) "Show All" else "Live Only",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = VistaarTextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1209,6 +1348,8 @@ private fun VistaarNumberedChannelRow(
     isSelected: Boolean,
     isLocked: Boolean,
     isFavorite: Boolean,
+    isVerifiedLive: Boolean = false,
+    isMarkedOffline: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -1363,21 +1504,34 @@ private fun VistaarNumberedChannelRow(
                 }
             }
 
-            // Right crisp red LIVE pill badge
+            // Right crisp red LIVE pill badge (with green verified indicator when confirmed working, or subtle OFFLINE when showing hidden channels)
             Surface(
                 shape = RoundedCornerShape(5.dp),
-                color = VistaarLiveBadgeRed
+                color = if (isMarkedOffline) VistaarSubtleSurface else VistaarLiveBadgeRed
             ) {
-                Text(
-                    text = "LIVE",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 9.5.sp,
-                        letterSpacing = 0.5.sp
-                    ),
-                    color = PureWhite,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                ) {
+                    if (isVerifiedLive && !isMarkedOffline) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(MatchGreen)
+                        )
+                    }
+                    Text(
+                        text = if (isMarkedOffline) "OFF" else "LIVE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 9.5.sp,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = if (isMarkedOffline) VistaarTextMuted else PureWhite
+                    )
+                }
             }
         }
     }

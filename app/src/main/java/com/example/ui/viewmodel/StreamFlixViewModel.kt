@@ -4,7 +4,10 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.jiotv.JioChannelAvailabilityStatus
 import com.example.data.jiotv.JioDeviceLimitException
+import com.example.data.jiotv.JioTvAvailabilityHelper
+import com.example.data.jiotv.JioTvAvailabilityState
 import com.example.data.jiotv.JioTvLoginStep
 import com.example.data.jiotv.JioTvMetadata
 import com.example.data.jiotv.JioTvSession
@@ -30,6 +33,7 @@ import com.example.data.stalker.StalkerPortalClient
 import com.example.player.ExternalPlayerLauncher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,7 +42,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AppDestination(val label: String) {
     HOME("Home"),
@@ -122,6 +130,7 @@ data class StreamFlixUiState(
     val jioTvBusy: Boolean = false,
     val jioTvError: String? = null,
     val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
+    val jioTvAvailability: JioTvAvailabilityState = JioTvAvailabilityState(),
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 ) {
@@ -172,6 +181,7 @@ private data class LocalInteractionState(
     val jioTvBusy: Boolean = false,
     val jioTvError: String? = null,
     val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
+    val jioTvAvailability: JioTvAvailabilityState = JioTvAvailabilityState(),
     val statusMessage: String? = null
 )
 
@@ -315,6 +325,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             jioTvBusy = local.jioTvBusy,
             jioTvError = local.jioTvError,
             jioTvPlaybackError = local.jioTvPlaybackError,
+            jioTvAvailability = local.jioTvAvailability,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -325,6 +336,8 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     private var activePlayResolveJob: Job? = null
+    private var jioTvCheckJob: Job? = null
+    private var lastCheckedJioSignature: String = ""
     private val warmedStalkerPlaylistIds = mutableSetOf<Long>()
 
     init {
@@ -707,20 +720,45 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
                 resolved.fold(
                     onSuccess = { playable ->
-                        localState.update {
-                            it.copy(
+                        val chId = item.stalkerMovieId.trim()
+                        localState.update { state ->
+                            val updatedAvail = if (chId.isNotBlank()) {
+                                state.jioTvAvailability.copy(
+                                    playableChannelIds = state.jioTvAvailability.playableChannelIds + chId,
+                                    unavailableChannelIds = state.jioTvAvailability.unavailableChannelIds - chId
+                                )
+                            } else {
+                                state.jioTvAvailability
+                            }
+                            state.copy(
                                 isResolvingStream = false,
                                 jioTvPlaybackError = null,
-                                previousLiveChannelId = updatedPreviousLiveId(it, playable),
+                                jioTvAvailability = updatedAvail,
+                                previousLiveChannelId = updatedPreviousLiveId(state, playable),
                                 activePlayerItem = playable
                             )
                         }
                     },
                     onFailure = { err ->
                         val msg = err.localizedMessage ?: "Unable to start JioTV channel stream."
-                        localState.update {
-                            it.copy(
+                        val chId = item.stalkerMovieId.trim()
+                        val isOffline = JioTvAvailabilityHelper.isPermanentOfflineError(msg)
+                        val isGeoBlocked = JioTvAvailabilityHelper.isGeoBlockedError(msg)
+                        localState.update { state ->
+                            val updatedAvail = when {
+                                isGeoBlocked -> state.jioTvAvailability.copy(
+                                    isGeoBlocked = true,
+                                    isChecking = false
+                                )
+                                isOffline && chId.isNotBlank() -> state.jioTvAvailability.copy(
+                                    playableChannelIds = state.jioTvAvailability.playableChannelIds - chId,
+                                    unavailableChannelIds = state.jioTvAvailability.unavailableChannelIds + chId
+                                )
+                                else -> state.jioTvAvailability
+                            }
+                            state.copy(
                                 isResolvingStream = false,
+                                jioTvAvailability = updatedAvail,
                                 jioTvPlaybackError = JioTvPlaybackErrorState(item = item, message = msg)
                             )
                         }
@@ -1728,6 +1766,183 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         resolveAndPlayBuiltIn(item, forceRefresh = true)
     }
 
+    fun playNextWorkingJioChannel() {
+        val failedId = localState.value.jioTvPlaybackError?.item?.stalkerMovieId.orEmpty()
+        val next = JioTvAvailabilityHelper.findNextWorkingJioChannel(
+            channels = uiState.value.jioTvLiveChannels,
+            excludeChannelId = failedId,
+            availability = localState.value.jioTvAvailability
+        )
+        localState.update { it.copy(jioTvPlaybackError = null) }
+        if (next != null) {
+            resolveAndPlayBuiltIn(next, forceRefresh = false)
+        } else {
+            localState.update {
+                it.copy(statusMessage = "No verified live JioTV channel available yet. Scanning guide…")
+            }
+            startJioTvAvailabilityCheck(forceRestart = true)
+        }
+    }
+
+    fun toggleHideUnavailableJioChannels() {
+        localState.update { state ->
+            val nextHide = !state.jioTvAvailability.hideUnavailable
+            state.copy(
+                jioTvAvailability = state.jioTvAvailability.copy(hideUnavailable = nextHide),
+                statusMessage = if (nextHide) {
+                    "Hiding offline JioTV channels."
+                } else {
+                    "Showing all JioTV channels (including offline)."
+                }
+            )
+        }
+    }
+
+    /**
+     * Vistaar-style background JioTV channel availability scanner (`Checking X/N`).
+     * Concurrently probes JioTV channel streams via lightweight geturl + manifest checks so
+     * dead HTTP 404/451 streams are filtered out and verified playable channels float to the top.
+     */
+    fun startJioTvAvailabilityCheck(forceRestart: Boolean = false) {
+        val session = uiState.value.jioTvSession
+        val jioChannels = uiState.value.jioTvLiveChannels
+        if (!session.isLoggedIn || jioChannels.isEmpty()) return
+
+        val signature = "${session.mobileNumber}:${jioChannels.size}:${jioChannels.firstOrNull()?.stalkerMovieId}"
+        val currentAvail = localState.value.jioTvAvailability
+        if (!forceRestart) {
+            if (jioTvCheckJob?.isActive == true && lastCheckedJioSignature == signature) return
+            if (lastCheckedJioSignature == signature && currentAvail.checkedCount >= jioChannels.size && currentAvail.totalCount == jioChannels.size) {
+                return
+            }
+        }
+
+        jioTvCheckJob?.cancel()
+        lastCheckedJioSignature = signature
+
+        val initialPlayable = if (forceRestart) emptySet() else currentAvail.playableChannelIds
+        val initialUnavailable = if (forceRestart) emptySet() else currentAvail.unavailableChannelIds
+        val alreadyChecked = if (forceRestart) emptySet() else (initialPlayable + initialUnavailable)
+
+        val queue = JioTvAvailabilityHelper.buildCheckQueue(jioChannels, alreadyChecked)
+        val total = jioChannels.mapNotNull { it.stalkerMovieId.trim().takeIf { id -> id.isNotBlank() } }.distinct().size
+        if (queue.isEmpty() || total == 0) {
+            localState.update { state ->
+                state.copy(
+                    jioTvAvailability = state.jioTvAvailability.copy(
+                        isChecking = false,
+                        checkedCount = total,
+                        totalCount = total
+                    )
+                )
+            }
+            return
+        }
+
+        localState.update { state ->
+            state.copy(
+                jioTvAvailability = state.jioTvAvailability.copy(
+                    isChecking = true,
+                    checkedCount = alreadyChecked.size.coerceAtMost(total),
+                    totalCount = total,
+                    playableChannelIds = initialPlayable,
+                    unavailableChannelIds = initialUnavailable,
+                    isGeoBlocked = false
+                )
+            )
+        }
+
+        jioTvCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            val channelQueue = Channel<String>(Channel.UNLIMITED)
+            queue.forEach { channelQueue.trySend(it) }
+            channelQueue.close()
+
+            val playableSync = Collections.synchronizedSet(LinkedHashSet(initialPlayable))
+            val unavailableSync = Collections.synchronizedSet(LinkedHashSet(initialUnavailable))
+            val completedCount = AtomicInteger(alreadyChecked.size)
+            val consecutiveGeoBlocked = AtomicInteger(0)
+            val geoBlockedAbort = AtomicBoolean(false)
+            val authRefreshedOnce = AtomicBoolean(false)
+
+            val workers = List(6) {
+                launch {
+                    for (channelId in channelQueue) {
+                        if (geoBlockedAbort.get()) break
+                        var status = repository.quickCheckJioChannel(channelId)
+                        if (status is JioChannelAvailabilityStatus.AuthExpired &&
+                            authRefreshedOnce.compareAndSet(false, true)
+                        ) {
+                            if (repository.refreshJioTvSessionIfNeeded()) {
+                                status = repository.quickCheckJioChannel(channelId)
+                            }
+                        }
+
+                        when (status) {
+                            is JioChannelAvailabilityStatus.Playable -> {
+                                playableSync.add(channelId)
+                                unavailableSync.remove(channelId)
+                                consecutiveGeoBlocked.set(0)
+                            }
+                            is JioChannelAvailabilityStatus.Unavailable -> {
+                                unavailableSync.add(channelId)
+                                playableSync.remove(channelId)
+                                consecutiveGeoBlocked.set(0)
+                            }
+                            is JioChannelAvailabilityStatus.GeoBlocked -> {
+                                // Do NOT blacklist geo-blocked channels as offline — they are live
+                                // channels blocked only because this device/emulator IP is outside India.
+                                if (consecutiveGeoBlocked.incrementAndGet() >= 6 && playableSync.isEmpty()) {
+                                    geoBlockedAbort.set(true)
+                                }
+                            }
+                            is JioChannelAvailabilityStatus.AuthExpired,
+                            is JioChannelAvailabilityStatus.TransientError -> {
+                                // Leave unchecked so transient hiccups don't hide a live channel
+                            }
+                        }
+
+                        val doneNow = completedCount.incrementAndGet().coerceAtMost(total)
+                        if (doneNow <= 12 || doneNow % 5 == 0 || geoBlockedAbort.get()) {
+                            val playableSnapshot = synchronized(playableSync) { LinkedHashSet(playableSync) }
+                            val unavailableSnapshot = synchronized(unavailableSync) { LinkedHashSet(unavailableSync) }
+                            val abortedGeo = geoBlockedAbort.get()
+                            localState.update { state ->
+                                state.copy(
+                                    jioTvAvailability = state.jioTvAvailability.copy(
+                                        isChecking = !abortedGeo,
+                                        checkedCount = doneNow,
+                                        totalCount = total,
+                                        playableChannelIds = playableSnapshot,
+                                        unavailableChannelIds = unavailableSnapshot,
+                                        isGeoBlocked = abortedGeo
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            workers.joinAll()
+
+            val finalPlayable = synchronized(playableSync) { LinkedHashSet(playableSync) }
+            val finalUnavailable = synchronized(unavailableSync) { LinkedHashSet(unavailableSync) }
+            val finalGeo = geoBlockedAbort.get()
+            localState.update { state ->
+                state.copy(
+                    jioTvAvailability = state.jioTvAvailability.copy(
+                        isChecking = false,
+                        checkedCount = if (finalGeo) completedCount.get().coerceAtMost(total) else total,
+                        totalCount = total,
+                        playableChannelIds = finalPlayable,
+                        unavailableChannelIds = finalUnavailable,
+                        isGeoBlocked = finalGeo
+                    )
+                )
+            }
+        }
+    }
+
     fun resetJioTvLoginToPhoneEntry() {
         localState.update {
             it.copy(
@@ -1797,6 +2012,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             }
             result.fold(
                 onSuccess = { count ->
+                    lastCheckedJioSignature = ""
                     localState.update {
                         it.copy(
                             jioTvBusy = false,
@@ -1807,6 +2023,10 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                             sourceSyncProgress = null,
                             statusMessage = "JioTV connected · Loaded $count live channels!"
                         )
+                    }
+                    viewModelScope.launch {
+                        delay(700L)
+                        startJioTvAvailabilityCheck(forceRestart = true)
                     }
                 },
                 onFailure = { err ->
@@ -1844,6 +2064,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             }
             result.fold(
                 onSuccess = { count ->
+                    lastCheckedJioSignature = ""
                     localState.update {
                         it.copy(
                             jioTvBusy = false,
@@ -1851,6 +2072,10 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                             sourceSyncProgress = null,
                             statusMessage = "Synced $count JioTV live channels."
                         )
+                    }
+                    viewModelScope.launch {
+                        delay(700L)
+                        startJioTvAvailabilityCheck(forceRestart = true)
                     }
                 },
                 onFailure = { err ->
@@ -1869,6 +2094,9 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun logoutJioTv() {
+        jioTvCheckJob?.cancel()
+        jioTvCheckJob = null
+        lastCheckedJioSignature = ""
         viewModelScope.launch {
             localState.update { it.copy(jioTvBusy = true, jioTvError = null) }
             repository.logoutJioTv()
@@ -1878,6 +2106,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                     jioTvLoginStep = JioTvLoginStep.PHONE_ENTRY,
                     jioTvPendingMobile = "",
                     showJioTvLoginDialog = false,
+                    jioTvAvailability = JioTvAvailabilityState(),
                     statusMessage = "Signed out of JioTV."
                 )
             }

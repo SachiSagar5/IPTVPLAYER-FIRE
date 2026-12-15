@@ -1356,6 +1356,101 @@ class ExampleUnitTest {
         )
         assertEquals(listOf("https://jiotvmblive.cdn.jio.com/bpk-tv/ch/low.m3u8"), lowOnly.map { it.url })
     }
+
+    @Test
+    fun jioTvAvailability_filtersDead404ChannelsAndPrioritizesVerifiedLive() {
+        val deadChintu = MediaItemEntity(
+            id = 1L,
+            playlistId = 99L,
+            title = "Chintu TV",
+            streamUrl = "jiotv://555",
+            stalkerType = "jiotv",
+            stalkerMovieId = "555",
+            groupTitle = "Kids",
+            contentType = ContentType.LIVE_TV
+        )
+        val uncheckedMovie = MediaItemEntity(
+            id = 2L,
+            playlistId = 99L,
+            title = "Udaya Movies",
+            streamUrl = "jiotv://601",
+            stalkerType = "jiotv",
+            stalkerMovieId = "601",
+            groupTitle = "Movies",
+            contentType = ContentType.LIVE_TV
+        )
+        val workingAajTak = MediaItemEntity(
+            id = 3L,
+            playlistId = 99L,
+            title = "Aaj Tak",
+            streamUrl = "jiotv://173",
+            stalkerType = "jiotv",
+            stalkerMovieId = "173",
+            groupTitle = "News",
+            contentType = ContentType.LIVE_TV
+        )
+        val freeIptv = MediaItemEntity(
+            id = 4L,
+            playlistId = 2L,
+            title = "Free News",
+            streamUrl = "https://example.com/free.m3u8",
+            groupTitle = "News",
+            contentType = ContentType.LIVE_TV
+        )
+
+        val state = com.example.data.jiotv.JioTvAvailabilityState(
+            isChecking = true,
+            checkedCount = 2,
+            totalCount = 3,
+            playableChannelIds = setOf("173"),
+            unavailableChannelIds = setOf("555"),
+            hideUnavailable = true
+        )
+
+        val all = listOf(deadChintu, uncheckedMovie, workingAajTak, freeIptv)
+
+        // When hideUnavailable = true: dead #555 is hidden, verified #173 floats above unchecked & IPTV
+        val filtered = com.example.data.jiotv.JioTvAvailabilityHelper.filterAndPrioritizeChannels(all, state)
+        assertEquals(listOf("Aaj Tak", "Udaya Movies", "Free News"), filtered.map { it.title })
+
+        // When hideUnavailable = false: dead #555 stays visible, verified #173 still floats first
+        val showingAll = com.example.data.jiotv.JioTvAvailabilityHelper.filterAndPrioritizeChannels(
+            all,
+            state.copy(hideUnavailable = false)
+        )
+        assertEquals(listOf("Aaj Tak", "Chintu TV", "Udaya Movies", "Free News"), showingAll.map { it.title })
+
+        // Queue skips already checked IDs and prioritizes remaining unchecked
+        val queue = com.example.data.jiotv.JioTvAvailabilityHelper.buildCheckQueue(
+            channels = all,
+            alreadyCheckedIds = setOf("555", "173")
+        )
+        assertEquals(listOf("601"), queue)
+
+        // Permanent CDN offline (404) vs India geo-block (451) separation
+        assertTrue(
+            com.example.data.jiotv.JioTvAvailabilityHelper.isPermanentOfflineError(
+                "This JioTV channel stream is currently offline or unavailable (HTTP 404 [CDN manifest])."
+            )
+        )
+        assertFalse(
+            com.example.data.jiotv.JioTvAvailabilityHelper.isPermanentOfflineError("CDN 451 geo-restricted")
+        )
+        assertTrue(
+            com.example.data.jiotv.JioTvAvailabilityHelper.isGeoBlockedError("CDN 451 geo-restricted")
+        )
+        assertFalse(
+            com.example.data.jiotv.JioTvAvailabilityHelper.isPermanentOfflineError("JioTV session expired (HTTP 401)")
+        )
+
+        // Next working channel picks verified Aaj Tak over unchecked when Chintu TV fails
+        val nextWorking = com.example.data.jiotv.JioTvAvailabilityHelper.findNextWorkingJioChannel(
+            channels = all,
+            excludeChannelId = "555",
+            availability = state
+        )
+        assertEquals("173", nextWorking?.stalkerMovieId)
+    }
 }
 
 

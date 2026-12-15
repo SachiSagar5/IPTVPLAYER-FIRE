@@ -26,6 +26,17 @@ import java.util.concurrent.TimeUnit
 class JioDeviceLimitException(message: String) : IOException(message)
 
 /**
+ * Result of Vistaar-style fast background channel availability verification.
+ */
+sealed class JioChannelAvailabilityStatus {
+    data object Playable : JioChannelAvailabilityStatus()
+    data class Unavailable(val httpCode: Int) : JioChannelAvailabilityStatus()
+    data object GeoBlocked : JioChannelAvailabilityStatus()
+    data object AuthExpired : JioChannelAvailabilityStatus()
+    data object TransientError : JioChannelAvailabilityStatus()
+}
+
+/**
  * Native Kotlin client implementing the JioTV OTP login, token refresh, channel catalog,
  * and signed live playback URL resolution workflow (matching fortysev-en/vistaar's JioTV logic).
  */
@@ -1044,22 +1055,201 @@ class JioTvClient(
         val label: String,
         val endpoint: String,
         val streamType: String,
-        val useLegacySsoAuth: Boolean
+        val useLegacySsoAuth: Boolean,
+        val isOtt: Boolean = false
     )
+
+    private val fastCheckClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(3500L, TimeUnit.MILLISECONDS)
+            .readTimeout(4000L, TimeUnit.MILLISECONDS)
+            .writeTimeout(3500L, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    /**
+     * Vistaar-style fast background availability probe (`Checking X/N`) that tests whether a
+     * JioTV channel currently resolves to a live HTTP 200 HLS/DASH manifest vs a dead 404/451 stream.
+     */
+    fun quickCheckChannelPlayable(
+        session: JioTvSession,
+        channelId: String
+    ): JioChannelAvailabilityStatus {
+        val activeSession = backfillSessionFromJwt(session)
+        if (!activeSession.isLoggedIn) return JioChannelAvailabilityStatus.AuthExpired
+        val cleanId = channelId.filter { it.isDigit() }
+        if (cleanId.isBlank()) return JioChannelAvailabilityStatus.Unavailable(404)
+
+        val srno = currentSrno()
+        val effectiveSubscriberId = activeSession.subscriberId.ifBlank { activeSession.crmid }
+        val quickEndpoints = listOf(
+            PLAYBACK_URL_V1_1 to "Seek",
+            PLAYBACK_URL_V1 to "Live"
+        )
+
+        var sawHardFailureCode: Int? = null
+        var sawGeoBlock = false
+
+        for ((endpoint, streamType) in quickEndpoints) {
+            try {
+                val formBody = FormBody.Builder()
+                    .add("stream_type", streamType)
+                    .add("channel_id", cleanId)
+                    .build()
+
+                val reqBuilder = Request.Builder()
+                    .url(endpoint)
+                    .post(formBody)
+                    .header("appkey", JIOTV_APP_KEY)
+                    .header("crmid", activeSession.crmid)
+                    .header("subscriberId", effectiveSubscriberId)
+                    .header("userId", activeSession.crmid)
+                    .header("uniqueId", activeSession.uniqueId)
+                    .header("deviceId", activeSession.deviceId)
+                    .header("devicetype", "phone")
+                    .header("isott", "false")
+                    .header("languageId", "6")
+                    .header("os", "android")
+                    .header("osVersion", JIOTV_OS_VERSION)
+                    .header("versionCode", JIOTV_VERSION_CODE)
+                    .header("lbcookie", "1")
+                    .header("srno", srno)
+                    .header("usergroup", "tvYR7NSNn7rymo3F")
+                    .header("channel_id", cleanId)
+                    .header("channelid", cleanId)
+                    .header("User-Agent", JIOTV_API_USER_AGENT)
+
+                if (activeSession.authToken.isNotBlank()) {
+                    reqBuilder.header("accesstoken", activeSession.authToken)
+                } else if (activeSession.ssoToken.isNotBlank()) {
+                    reqBuilder.header("ssotoken", activeSession.ssoToken)
+                }
+
+                fastCheckClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(body) }.getOrNull()
+                    val jsonCode = json?.optInt("code", resp.code) ?: resp.code
+                    if (resp.code == 401 || resp.code == 419 || jsonCode == 401 || jsonCode == 419) {
+                        return JioChannelAvailabilityStatus.AuthExpired
+                    }
+                    if (!resp.isSuccessful || json == null) {
+                        if (resp.code == 451) sawGeoBlock = true
+                        sawHardFailureCode = resp.code
+                        return@use
+                    }
+
+                    val bitrates = json.optJSONObject("bitrates")
+                    val mpdObj = json.optJSONObject("mpd")
+                    val isDrm = json.optBoolean("isDRM", false) ||
+                        json.optInt("isDRM", 0) == 1 ||
+                        !mpdObj?.optString("key").isNullOrBlank()
+                    val resultUrl = json.optString("result").trim()
+                    val drmLicenseUrl = mpdObj?.optString("key").orEmpty().trim()
+                        .ifBlank { json.optString("key").trim() }
+                    val candidates = orderPlaybackCandidates(
+                        resultUrl = resultUrl,
+                        bitrateAuto = bitrates?.optString("auto").orEmpty(),
+                        bitrateHigh = bitrates?.optString("high").orEmpty(),
+                        bitrateMedium = bitrates?.optString("medium").orEmpty(),
+                        mpdUrl = mpdObj?.optString("result").orEmpty(),
+                        drmLicenseUrl = drmLicenseUrl,
+                        isDrm = isDrm,
+                        bitrateLow = bitrates?.optString("low").orEmpty()
+                    )
+                    if (candidates.isEmpty()) {
+                        sawHardFailureCode = 404
+                        return@use
+                    }
+
+                    val setCookies = collectAllResponseSetCookies(resp)
+                    val jsonCookie = json.optString("cookie").trim()
+                    val fallbackCookie = extractHdneaCookie(resultUrl, setCookies, jsonCookie)
+
+                    for (candidate in candidates.take(2)) {
+                        val cookie = extractHdneaCookie(candidate.url, setCookies, jsonCookie)
+                            .ifBlank { fallbackCookie }
+                        val headers = buildPlaybackHeaders(
+                            session = activeSession,
+                            channelId = cleanId,
+                            srno = srno,
+                            effectiveSubscriberId = effectiveSubscriberId,
+                            cookieHeader = cookie,
+                            minimal = false,
+                            includeApiAuth = false
+                        )
+                        val manifestReq = Request.Builder()
+                            .url(candidate.url)
+                            .get()
+                            .header("User-Agent", JIOTV_PLAYBACK_USER_AGENT)
+                        headers.forEach { (k, v) ->
+                            if (!k.equals("User-Agent", ignoreCase = true)) manifestReq.header(k, v)
+                        }
+                        fastCheckClient.newCall(manifestReq.build()).execute().use { cdnResp ->
+                            when (cdnResp.code) {
+                                in 200..299 -> {
+                                    val snippet = readSnippet(cdnResp, maxChars = 1024)
+                                    if (snippet.contains("#EXTM3U", ignoreCase = true) ||
+                                        snippet.contains("<MPD", ignoreCase = true)
+                                    ) {
+                                        return JioChannelAvailabilityStatus.Playable
+                                    }
+                                    sawHardFailureCode = 404
+                                }
+                                451 -> {
+                                    sawGeoBlock = true
+                                    sawHardFailureCode = 451
+                                }
+                                403 -> {
+                                    // Retry once with minimal headers before declaring 403
+                                    val minReq = Request.Builder()
+                                        .url(candidate.url)
+                                        .get()
+                                        .header("User-Agent", JIOTV_PLAYBACK_USER_AGENT)
+                                        .header("Accept", "*/*")
+                                        .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
+                                        .build()
+                                    fastCheckClient.newCall(minReq).execute().use { minResp ->
+                                        if (minResp.code in 200..299) {
+                                            val snippet = readSnippet(minResp, maxChars = 1024)
+                                            if (snippet.contains("#EXTM3U", ignoreCase = true) ||
+                                                snippet.contains("<MPD", ignoreCase = true)
+                                            ) {
+                                                return JioChannelAvailabilityStatus.Playable
+                                            }
+                                        }
+                                        sawHardFailureCode = minResp.code
+                                    }
+                                }
+                                else -> sawHardFailureCode = cdnResp.code
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                return JioChannelAvailabilityStatus.TransientError
+            }
+        }
+
+        if (sawGeoBlock) return JioChannelAvailabilityStatus.GeoBlocked
+        return sawHardFailureCode?.let { JioChannelAvailabilityStatus.Unavailable(it) }
+            ?: JioChannelAvailabilityStatus.TransientError
+    }
 
     private fun requestPlaybackUrlOnce(session: JioTvSession, channelId: String): JioTvPlaybackResult {
         // Match JioTV / Vistaar / jiotv_go v3 playback resolution order:
         // 1. playback/apis/v1.1/geturl (primary in jiotv_go v3 — returns HLS + DASH/Widevine MPD & bitrates)
         // 2. playback/apis/v1/geturl (classic HLS/DASH endpoint)
         // 3. tv.media.jio.com/apis/v2.2/getchannelurl/getchannelurl (ssotoken + versionCode 331 fallback)
-        // 4. Live stream_type fallbacks for channels without Seek/catch-up
+        // 4. Live stream_type & OTT fallbacks for channels without Seek/catch-up
         val attempts = listOf(
             PlaybackApiAttempt("v1.1/Seek", PLAYBACK_URL_V1_1, "Seek", useLegacySsoAuth = false),
             PlaybackApiAttempt("v1/Seek", PLAYBACK_URL_V1, "Seek", useLegacySsoAuth = false),
             PlaybackApiAttempt("v2.2/Seek", PLAYBACK_URL_V2_2, "Seek", useLegacySsoAuth = true),
             PlaybackApiAttempt("v1.1/Live", PLAYBACK_URL_V1_1, "Live", useLegacySsoAuth = false),
             PlaybackApiAttempt("v1/Live", PLAYBACK_URL_V1, "Live", useLegacySsoAuth = false),
-            PlaybackApiAttempt("v2.2/Live", PLAYBACK_URL_V2_2, "Live", useLegacySsoAuth = true)
+            PlaybackApiAttempt("v2.2/Live", PLAYBACK_URL_V2_2, "Live", useLegacySsoAuth = true),
+            PlaybackApiAttempt("v1.1/OTT", PLAYBACK_URL_V1_1, "Seek", useLegacySsoAuth = false, isOtt = true)
         )
         var lastError: Throwable? = null
         var lastApiMessage = ""
@@ -1108,7 +1298,7 @@ class JioTvClient(
                     .header("uniqueId", session.uniqueId)
                     .header("deviceId", session.deviceId)
                     .header("devicetype", "phone")
-                    .header("isott", "false")
+                    .header("isott", if (attempt.isOtt) "true" else "false")
                     .header("languageId", "6")
                     .header("os", "android")
                     .header("osVersion", JIOTV_OS_VERSION)

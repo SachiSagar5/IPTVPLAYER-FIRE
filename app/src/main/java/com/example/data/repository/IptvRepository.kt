@@ -375,6 +375,22 @@ class IptvRepository(
         return channels.size
     }
 
+    suspend fun quickCheckJioChannel(channelId: String): com.example.data.jiotv.JioChannelAvailabilityStatus =
+        withContext(Dispatchers.IO) {
+            val session = jioTvSessionStore.getSessionOnce()
+            jioTvClient.quickCheckChannelPlayable(session, channelId)
+        }
+
+    suspend fun refreshJioTvSessionIfNeeded(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = jioTvSessionStore.getSessionOnce()
+            if (!session.isLoggedIn || session.refreshToken.isBlank()) return@runCatching false
+            val refreshed = jioTvClient.refreshAuthToken(session)
+            jioTvSessionStore.updateAuthToken(refreshed.authToken, refreshed.ssoToken)
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun logoutJioTv(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             jioTvSessionStore.clearSession()

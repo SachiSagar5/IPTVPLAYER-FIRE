@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -436,6 +437,9 @@ fun StreamFlixApp(
                                 onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
                                 onNavigateHome = { viewModel.navigateTo(AppDestination.HOME) },
                                 onOpenSettings = { viewModel.navigateTo(AppDestination.SETTINGS) },
+                                onToggleHideUnavailable = viewModel::toggleHideUnavailableJioChannels,
+                                onStartAvailabilityCheck = { viewModel.startJioTvAvailabilityCheck(forceRestart = false) },
+                                onRecheckAvailability = { viewModel.startJioTvAvailabilityCheck(forceRestart = true) },
                                 initialTab = requestedLiveTab,
                                 topOverlay = null,
                                 modifier = Modifier.fillMaxSize()
@@ -790,6 +794,8 @@ fun StreamFlixApp(
 
         // Actionable JioTV Stream Resolution Error Dialog
         uiState.jioTvPlaybackError?.let { playbackErr ->
+            val isGeoBlockedErr = com.example.data.jiotv.JioTvAvailabilityHelper.isGeoBlockedError(playbackErr.message)
+            val hasOtherJioChannels = uiState.jioTvLiveChannels.size > 1
             AlertDialog(
                 onDismissRequest = viewModel::dismissJioTvPlaybackError,
                 containerColor = GlassSurface,
@@ -797,7 +803,11 @@ fun StreamFlixApp(
                 textContentColor = SilverText,
                 title = {
                     Text(
-                        text = "Unable to Play ${playbackErr.item.title}",
+                        text = if (isGeoBlockedErr) {
+                            "India Network Required"
+                        } else {
+                            "Unable to Play ${playbackErr.item.title}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = PureWhite,
                         maxLines = 2,
@@ -806,14 +816,41 @@ fun StreamFlixApp(
                 },
                 text = {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.verticalScroll(rememberScrollState())
                     ) {
                         Text(
-                            text = playbackErr.message,
+                            text = if (isGeoBlockedErr) {
+                                "JioTV's CDN blocked ${playbackErr.item.title} with HTTP 451 because this device or cloud preview emulator is outside India.\n\nYour Jio OTP login and channel guide are working properly—export and install the APK on an Android phone or TV connected to an Indian network to watch live."
+                            } else {
+                                playbackErr.message
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = SilverText
                         )
+                        if (hasOtherJioChannels && !isGeoBlockedErr) {
+                            Button(
+                                onClick = viewModel::playNextWorkingJioChannel,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ElevatedCardSurface,
+                                    contentColor = PureWhite
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("jiotv_error_next_working_button")
+                            ) {
+                                Text(
+                                    text = if (uiState.jioTvAvailability.playableCount > 0) {
+                                        "Play Next Verified Live Channel"
+                                    } else {
+                                        "Try Another Live Channel"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -824,11 +861,12 @@ fun StreamFlixApp(
                                     viewModel.openJioTvLoginDialog()
                                 },
                                 border = BorderStroke(1.dp, MutedText.copy(alpha = 0.5f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("jiotv_error_relogin_button")
                             ) {
-                                Text("Sign In Again", color = PureWhite, maxLines = 1)
+                                Text("Re-Login", color = PureWhite, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -836,11 +874,12 @@ fun StreamFlixApp(
                                     viewModel.syncJioTvChannels()
                                 },
                                 border = BorderStroke(1.dp, MutedText.copy(alpha = 0.5f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("jiotv_error_refresh_button")
                             ) {
-                                Text("Refresh Guide", color = PureWhite, maxLines = 1)
+                                Text("Refresh", color = PureWhite, maxLines = 1, softWrap = false)
                             }
                         }
                     }
