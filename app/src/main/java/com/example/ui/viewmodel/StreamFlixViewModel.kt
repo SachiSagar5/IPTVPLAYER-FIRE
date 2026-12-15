@@ -121,6 +121,7 @@ data class StreamFlixUiState(
     val jioTvPendingMobile: String = "",
     val jioTvBusy: Boolean = false,
     val jioTvError: String? = null,
+    val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
     val statusMessage: String? = null,
     val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
 ) {
@@ -133,6 +134,11 @@ data class StreamFlixUiState(
     val jioTvLiveChannels: List<MediaItemEntity>
         get() = liveItems.filter { it.isJioTvChannel }
 }
+
+data class JioTvPlaybackErrorState(
+    val item: MediaItemEntity,
+    val message: String
+)
 
 private data class LocalInteractionState(
     val currentDestination: AppDestination = AppDestination.HOME,
@@ -165,6 +171,7 @@ private data class LocalInteractionState(
     val jioTvPendingMobile: String = "",
     val jioTvBusy: Boolean = false,
     val jioTvError: String? = null,
+    val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
     val statusMessage: String? = null
 )
 
@@ -307,6 +314,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             jioTvPendingMobile = local.jioTvPendingMobile,
             jioTvBusy = local.jioTvBusy,
             jioTvError = local.jioTvError,
+            jioTvPlaybackError = local.jioTvPlaybackError,
             statusMessage = local.statusMessage,
             availableExternalPlayers = players
         )
@@ -689,23 +697,31 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 return
             }
             activePlayResolveJob = viewModelScope.launch {
-                localState.update { it.copy(isResolvingStream = true, externalChooserItem = null) }
+                localState.update {
+                    it.copy(
+                        isResolvingStream = true,
+                        externalChooserItem = null,
+                        jioTvPlaybackError = null
+                    )
+                }
                 val resolved = repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
                 resolved.fold(
                     onSuccess = { playable ->
                         localState.update {
                             it.copy(
                                 isResolvingStream = false,
+                                jioTvPlaybackError = null,
                                 previousLiveChannelId = updatedPreviousLiveId(it, playable),
                                 activePlayerItem = playable
                             )
                         }
                     },
                     onFailure = { err ->
+                        val msg = err.localizedMessage ?: "Unable to start JioTV channel stream."
                         localState.update {
                             it.copy(
                                 isResolvingStream = false,
-                                statusMessage = err.localizedMessage ?: "Unable to start JioTV channel stream."
+                                jioTvPlaybackError = JioTvPlaybackErrorState(item = item, message = msg)
                             )
                         }
                     }
@@ -713,6 +729,7 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
+
         if (!item.isStalkerDynamicLink) {
             localState.update {
                 it.copy(
@@ -1699,6 +1716,16 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 jioTvError = null
             )
         }
+    }
+
+    fun dismissJioTvPlaybackError() {
+        localState.update { it.copy(jioTvPlaybackError = null) }
+    }
+
+    fun retryJioTvPlaybackError() {
+        val item = localState.value.jioTvPlaybackError?.item ?: return
+        localState.update { it.copy(jioTvPlaybackError = null) }
+        resolveAndPlayBuiltIn(item, forceRefresh = true)
     }
 
     fun resetJioTvLoginToPhoneEntry() {

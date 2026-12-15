@@ -143,6 +143,7 @@ fun VideoPlayerScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryAttempt by remember(item.id, item.streamUrl, item.extraHeaders) { mutableIntStateOf(0) }
+    var useFallbackHls by remember(item.id, item.streamUrl) { mutableStateOf(false) }
     var hasRefreshedToken by remember(item.id) { mutableStateOf(false) }
     var consecutiveLiveErrorSkips by remember { mutableIntStateOf(0) }
     var showHud by remember { mutableStateOf(true) }
@@ -202,10 +203,21 @@ fun VideoPlayerScreen(
         remoteToastTick++
     }
 
-    val exoPlayer = remember(item.id, item.streamUrl, item.extraHeaders, retryAttempt) {
+    val fallbackHlsUrl = remember(item.extraHeaders) {
+        StreamPlayerEngine.extractFallbackHlsUrl(item)
+    }
+    val effectivePlayerItem = remember(item, useFallbackHls, fallbackHlsUrl) {
+        if (useFallbackHls && fallbackHlsUrl.isNotBlank()) {
+            item.copy(streamUrl = fallbackHlsUrl)
+        } else {
+            item
+        }
+    }
+
+    val exoPlayer = remember(effectivePlayerItem.id, effectivePlayerItem.streamUrl, effectivePlayerItem.extraHeaders, retryAttempt) {
         StreamPlayerEngine.buildExoPlayer(
             context = context,
-            item = item,
+            item = effectivePlayerItem,
             retryAttempt = retryAttempt,
             startPositionMs = lastKnownPositionRef[0]
         )
@@ -354,7 +366,21 @@ fun VideoPlayerScreen(
                 }
 
                 val httpCode = findHttpStatusCode(error)
+                val isDrmError = error.errorCode in 6000..6999
                 val isDynamicStream = item.isStalkerDynamicLink || item.isJioTvChannel
+
+                // If a JioTV Widevine DASH stream fails DRM (e.g. license denied or emulator lacks Widevine)
+                // and JioTV also returned an HLS fallback URL, switch to HLS automatically!
+                if (item.isJioTvChannel && !useFallbackHls && fallbackHlsUrl.isNotBlank() &&
+                    (isDrmError || httpCode == 403 || httpCode == 404)
+                ) {
+                    useFallbackHls = true
+                    isBuffering = true
+                    errorMessage = null
+                    retryAttempt = 0
+                    showToast("Switching to JioTV HLS fallback stream…")
+                    return
+                }
 
                 // Refresh stale dynamic stream URL/token once (Stalker or JioTV) on 401/403/404/410
                 if (isDynamicStream &&

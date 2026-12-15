@@ -49,6 +49,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,12 +59,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -429,20 +434,10 @@ fun StreamFlixApp(
                                 onSyncJioTv = viewModel::syncJioTvChannels,
                                 onOpenCategoryManager = viewModel::openCategoryManager,
                                 onOpenPlaylists = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                                onNavigateHome = { viewModel.navigateTo(AppDestination.HOME) },
+                                onOpenSettings = { viewModel.navigateTo(AppDestination.SETTINGS) },
                                 initialTab = requestedLiveTab,
-                                topOverlay = if (isWideScreen) {
-                                    {
-                                        NetflixDashboardTopBar(
-                                            currentDestination = AppDestination.LIVE_TV,
-                                            activeProfile = uiState.settings.activeProfile,
-                                            isFloatingOverHero = false,
-                                            onSelectDestination = viewModel::navigateTo,
-                                            onOpenProfiles = viewModel::openProfilePicker
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
+                                topOverlay = null,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -790,6 +785,86 @@ fun StreamFlixApp(
                 onSyncChannels = viewModel::syncJioTvChannels,
                 onLogout = viewModel::logoutJioTv,
                 onDismiss = viewModel::dismissJioTvLoginDialog
+            )
+        }
+
+        // Actionable JioTV Stream Resolution Error Dialog
+        uiState.jioTvPlaybackError?.let { playbackErr ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissJioTvPlaybackError,
+                containerColor = GlassSurface,
+                titleContentColor = PureWhite,
+                textContentColor = SilverText,
+                title = {
+                    Text(
+                        text = "Unable to Play ${playbackErr.item.title}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = PureWhite,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = playbackErr.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SilverText
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.dismissJioTvPlaybackError()
+                                    viewModel.openJioTvLoginDialog()
+                                },
+                                border = BorderStroke(1.dp, MutedText.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("jiotv_error_relogin_button")
+                            ) {
+                                Text("Sign In Again", color = PureWhite, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.dismissJioTvPlaybackError()
+                                    viewModel.syncJioTvChannels()
+                                },
+                                border = BorderStroke(1.dp, MutedText.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("jiotv_error_refresh_button")
+                            ) {
+                                Text("Refresh Guide", color = PureWhite, maxLines = 1)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::retryJioTvPlaybackError,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NetflixCrimson,
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier.testTag("jiotv_error_retry_button")
+                    ) {
+                        Text("Retry")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = viewModel::dismissJioTvPlaybackError,
+                        modifier = Modifier.testTag("jiotv_error_dismiss_button")
+                    ) {
+                        Text("Close", color = SilverText)
+                    }
+                }
             )
         }
     }

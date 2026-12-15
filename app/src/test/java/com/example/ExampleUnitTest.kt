@@ -1301,19 +1301,60 @@ class ExampleUnitTest {
             JioTvClient.appendSignedQueryParams(alreadySigned, signedParams, includeAkamaiTokens = false)
         )
 
-        // 11. Minimal CDN header marker is parsed cleanly and never leaked as an outgoing HTTP header
+        // 11. Minimal CDN header marker and fallback HLS URL are parsed cleanly and never leaked as HTTP headers
         assertTrue(JioTvClient.isJioKeyOrApiHost("tv.media.jio.com"))
         assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com"))
-        val minimalResult = jioResult.copy(useMinimalCdnHeaders = true)
+        assertTrue(JioTvClient.isAllowedJioCdnHost("live.jiocinema.com"))
+        val minimalResult = jioResult.copy(
+            useMinimalCdnHeaders = true,
+            fallbackHlsUrl = "https://jiotvmblive.cdn.jio.com/bpk-tv/Colors_Kannada_HD/index.m3u8"
+        )
         val minimalItem = kannada.copy(
             streamUrl = minimalResult.streamUrl,
             userAgent = minimalResult.userAgent,
             extraHeaders = minimalResult.serializedHeaders()
         )
         assertTrue(StreamPlayerEngine.usesMinimalCdnHeaders(minimalItem))
+        assertEquals(
+            "https://jiotvmblive.cdn.jio.com/bpk-tv/Colors_Kannada_HD/index.m3u8",
+            StreamPlayerEngine.extractFallbackHlsUrl(minimalItem)
+        )
         val minimalProfile = StreamPlayerEngine.resolveRequestProfile(minimalItem, retryAttempt = 0)
         assertFalse(minimalProfile.headers.containsKey(com.example.data.jiotv.JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY))
+        assertFalse(minimalProfile.headers.containsKey(com.example.data.jiotv.JioTvPlaybackResult.FALLBACK_HLS_HEADER_KEY))
         assertEquals("test-access-token", minimalProfile.headers["accesstoken"])
+
+        // 12. Expanded key/DRM host & path detection + JWT session claim backfill + low bitrate fallback
+        assertTrue(JioTvClient.isJioKeyOrApiHost("drm.media.jio.com"))
+        assertTrue(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/fallback/bpk-tv/ch/key.pkey"))
+        assertTrue(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/proxy?provider=widevine"))
+        assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/bpk-tv/ch/index.m3u8"))
+
+        val jwtPayload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            """{"data":{"subscriberId":"100200300","uniqueId":"uniq-xyz-99","deviceId":"dev-abc-123"}}""".toByteArray()
+        )
+        val incompleteSession = JioTvSession(
+            mobileNumber = "9876543210",
+            ssoToken = "sso-tok",
+            authToken = "eyJhbGciOiJIUzI1NiJ9.$jwtPayload.sig"
+        )
+        val healed = JioTvClient.backfillSessionFromJwt(incompleteSession)
+        assertEquals("100200300", healed.crmid)
+        assertEquals("100200300", healed.subscriberId)
+        assertEquals("uniq-xyz-99", healed.uniqueId)
+        assertEquals("dev-abc-123", healed.deviceId)
+
+        val lowOnly = JioTvClient.orderPlaybackCandidates(
+            resultUrl = "",
+            bitrateAuto = "",
+            bitrateHigh = "",
+            bitrateMedium = "",
+            mpdUrl = "",
+            drmLicenseUrl = "",
+            isDrm = false,
+            bitrateLow = "https://jiotvmblive.cdn.jio.com/bpk-tv/ch/low.m3u8"
+        )
+        assertEquals(listOf("https://jiotvmblive.cdn.jio.com/bpk-tv/ch/low.m3u8"), lowOnly.map { it.url })
     }
 }
 

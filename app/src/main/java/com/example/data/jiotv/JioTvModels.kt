@@ -48,11 +48,13 @@ data class JioTvPlaybackResult(
     val headers: Map<String, String>,
     val isDash: Boolean = false,
     val drmLicenseUrl: String = "",
-    val useMinimalCdnHeaders: Boolean = false
+    val useMinimalCdnHeaders: Boolean = false,
+    val fallbackHlsUrl: String = ""
 ) {
     companion object {
         const val DRM_LICENSE_HEADER_KEY = "X-StreamFlix-Drm-License-Url"
         const val MINIMAL_CDN_HEADERS_KEY = "X-StreamFlix-Minimal-Cdn-Headers"
+        const val FALLBACK_HLS_HEADER_KEY = "X-StreamFlix-Fallback-Hls-Url"
     }
 
     fun serializedHeaders(): String {
@@ -63,6 +65,9 @@ data class JioTvPlaybackResult(
         }
         if (useMinimalCdnHeaders) {
             all[MINIMAL_CDN_HEADERS_KEY] = "true"
+        }
+        if (fallbackHlsUrl.isNotBlank()) {
+            all[FALLBACK_HLS_HEADER_KEY] = fallbackHlsUrl.trim()
         }
         return all.entries
             .filter { it.key.isNotBlank() && it.value.isNotBlank() }

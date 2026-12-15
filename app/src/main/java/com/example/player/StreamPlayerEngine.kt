@@ -146,6 +146,11 @@ object StreamPlayerEngine {
         return parsed[JioTvPlaybackResult.DRM_LICENSE_HEADER_KEY].orEmpty().trim()
     }
 
+    fun extractFallbackHlsUrl(item: MediaItemEntity): String {
+        val parsed = StalkerPortalClient.parseHeaders(item.extraHeaders)
+        return parsed[JioTvPlaybackResult.FALLBACK_HLS_HEADER_KEY].orEmpty().trim()
+    }
+
     fun usesMinimalCdnHeaders(item: MediaItemEntity): Boolean {
         val parsed = StalkerPortalClient.parseHeaders(item.extraHeaders)
         return parsed[JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY]
@@ -156,7 +161,8 @@ object StreamPlayerEngine {
         val parsedHeaders = StalkerPortalClient.parseHeaders(item.extraHeaders)
             .filterKeys {
                 !it.equals(JioTvPlaybackResult.DRM_LICENSE_HEADER_KEY, ignoreCase = true) &&
-                    !it.equals(JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY, ignoreCase = true)
+                    !it.equals(JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY, ignoreCase = true) &&
+                    !it.equals(JioTvPlaybackResult.FALLBACK_HLS_HEADER_KEY, ignoreCase = true)
             }
         val headers = linkedMapOf<String, String>()
 
@@ -241,9 +247,10 @@ object StreamPlayerEngine {
 
     fun buildMediaItem(item: MediaItemEntity): MediaItem {
         val builder = MediaItem.Builder().setUri(item.streamUrl)
-        inferMimeType(item.streamUrl)?.let { builder.setMimeType(it) }
+        val mimeType = inferMimeType(item.streamUrl)
+        mimeType?.let { builder.setMimeType(it) }
         val drmLicenseUrl = extractDrmLicenseUrl(item)
-        if (drmLicenseUrl.isNotBlank()) {
+        if (drmLicenseUrl.isNotBlank() && mimeType == MimeTypes.APPLICATION_MPD) {
             val requestProfile = resolveRequestProfile(item, retryAttempt = 0)
             val drmHeaders = linkedMapOf<String, String>()
             drmHeaders.putAll(requestProfile.headers)
@@ -252,6 +259,7 @@ object StreamPlayerEngine {
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                     .setLicenseUri(drmLicenseUrl)
                     .setLicenseRequestHeaders(drmHeaders)
+                    .setMultiSession(true)
                     .build()
             )
         }
@@ -352,15 +360,22 @@ object StreamPlayerEngine {
         }
 
         val useMinimalJioCdnHeaders = item.isJioTvChannel && usesMinimalCdnHeaders(item)
-        val masterSignedQueryParams = if (item.isJioTvChannel) {
-            JioTvClient.extractSignedQueryParams(item.streamUrl)
-        } else {
-            emptyMap()
+        val dynamicSignedQueryParams = ConcurrentHashMap<String, String>()
+        val dynamicRedirectCookie = ConcurrentHashMap<String, String>()
+        if (item.isJioTvChannel) {
+            dynamicSignedQueryParams.putAll(JioTvClient.extractSignedQueryParams(item.streamUrl))
         }
 
         val okHttpClient = AppHttpClient.shared.newBuilder()
-            // HTTP/1.1 prevents HTTP/2 RST_STREAM flow-control stalls when canceling Range reads during VOD fast-forward
-            .protocols(listOf(Protocol.HTTP_1_1))
+            // Use HTTP/2 + HTTP/1.1 for JioTV Akamai/Jio HTTPS CDN edges; keep HTTP/1.1 for VOD/Stalker
+            // to prevent HTTP/2 RST_STREAM flow-control stalls when canceling Range reads during VOD fast-forward.
+            .protocols(
+                if (item.isJioTvChannel) {
+                    listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
+                } else {
+                    listOf(Protocol.HTTP_1_1)
+                }
+            )
             .cookieJar(playbackCookieJar)
             .connectTimeout(if (isLive) 6L else 12L, TimeUnit.SECONDS)
             .readTimeout(if (isLive) 10L else 15L, TimeUnit.SECONDS)
@@ -369,39 +384,60 @@ object StreamPlayerEngine {
             .addInterceptor { chain ->
                 val original = chain.request()
                 val reqHost = original.url.host
+                val reqPath = original.url.encodedPath
                 val isMediaCdnRequest = item.isJioTvChannel &&
                     original.method.equals("GET", ignoreCase = true) &&
-                    !JioTvClient.isJioKeyOrApiHost(reqHost) &&
+                    !JioTvClient.isJioKeyOrApiHost(reqHost, reqPath) &&
                     (JioTvClient.isAllowedJioCdnHost(reqHost) ||
                         (initialHost.isNotBlank() && reqHost.equals(initialHost, ignoreCase = true)))
 
-                if (isMediaCdnRequest && masterSignedQueryParams.isNotEmpty()) {
+                val requestToRun = if (isMediaCdnRequest && dynamicSignedQueryParams.isNotEmpty()) {
                     val hasFreshJarToken = scopedCookieStore["__jio_cdn__"].orEmpty().any { c ->
                         val lower = c.name.lowercase()
                         lower == "__hdnea__" || lower == "hdntl" || lower == "hdnts"
                     }
                     val rewrittenUrl = JioTvClient.appendSignedQueryParams(
                         targetUrl = original.url.toString(),
-                        signedParams = masterSignedQueryParams,
+                        signedParams = dynamicSignedQueryParams,
                         includeAkamaiTokens = !hasFreshJarToken
                     )
                     if (rewrittenUrl != original.url.toString()) {
-                        return@addInterceptor chain.proceed(
-                            original.newBuilder().url(rewrittenUrl).build()
-                        )
+                        original.newBuilder().url(rewrittenUrl).build()
+                    } else {
+                        original
+                    }
+                } else {
+                    original
+                }
+
+                val response = chain.proceed(requestToRun)
+                if (isMediaCdnRequest) {
+                    val finalUrlStr = response.request.url.toString()
+                    val harvestedParams = JioTvClient.extractSignedQueryParams(finalUrlStr)
+                    if (harvestedParams.isNotEmpty()) {
+                        dynamicSignedQueryParams.putAll(harvestedParams)
+                    }
+                    val redirectedCookie = JioTvClient.extractHdneaCookie(finalUrlStr, emptyList(), "")
+                    if (redirectedCookie.isNotBlank()) {
+                        val eq = redirectedCookie.indexOf('=')
+                        if (eq > 0) {
+                            dynamicRedirectCookie[redirectedCookie.substring(0, eq).trim()] =
+                                redirectedCookie.substring(eq + 1).trim()
+                        }
                     }
                 }
-                chain.proceed(original)
+                response
             }
             .addNetworkInterceptor { chain ->
                 val original = chain.request()
                 val reqHost = original.url.host
+                val reqPath = original.url.encodedPath
                 val builder = original.newBuilder()
                 // Prevent leaking portal Cookie/Authorization to third-party CDN hosts on 302 redirects
                 // (for JioTV streams, allow signed __hdnea__ cookie across verified Jio/Akamai CDN edges only)
                 val sameHost = initialHost.isNotBlank() && reqHost.equals(initialHost, ignoreCase = true)
                 val allowedJioEdge = item.isJioTvChannel && JioTvClient.isAllowedJioCdnHost(reqHost)
-                val isJioAuthHost = item.isJioTvChannel && JioTvClient.isJioKeyOrApiHost(reqHost)
+                val isJioAuthHost = item.isJioTvChannel && JioTvClient.isJioKeyOrApiHost(reqHost, reqPath)
                 if (initialHost.isNotBlank() && !sameHost && !allowedJioEdge) {
                     builder.removeHeader("Cookie")
                     builder.removeHeader("Authorization")
@@ -413,33 +449,44 @@ object StreamPlayerEngine {
                     builder.removeHeader("userId")
                     builder.removeHeader("deviceId")
                     builder.removeHeader("appkey")
+                    builder.removeHeader("appname")
+                    builder.removeHeader("x-platform")
                     builder.removeHeader("channelid")
                     builder.removeHeader("channel_id")
                     builder.removeHeader("srno")
                     builder.removeHeader("usergroup")
                 } else if (allowedJioEdge) {
-                    // If the media CDN edge required minimal headers during probing, strip extra Jio API
-                    // headers on media CDN requests while keeping full Jio auth headers for tv.media.jio.com keys/DRM.
-                    if (useMinimalJioCdnHeaders && !isJioAuthHost) {
-                        builder.removeHeader("ssotoken")
+                    // Separate media-CDN headers from *.media.jio.com AES-128/Widevine auth headers:
+                    // - On key/DRM/API hosts (`isJioAuthHost == true`), keep all full Jio auth headers.
+                    // - On media CDN hosts (`isJioAuthHost == false`):
+                    //   - Minimal mode strips all extra Jio headers (keeps User-Agent, Cookie, Accept).
+                    //   - Standard mode strips API-only headers (`accesstoken`, `appkey`, `appname`,
+                    //     `x-platform`, `channel_id`, `isott`, `languageId`, `userId`) while keeping
+                    //     JioTV's clean ExoPlayer media-CDN headers (`ssotoken`, `crmid`, `channelid`, etc.).
+                    if (!isJioAuthHost) {
                         builder.removeHeader("accesstoken")
-                        builder.removeHeader("crmid")
-                        builder.removeHeader("uniqueId")
-                        builder.removeHeader("subscriberId")
-                        builder.removeHeader("userId")
-                        builder.removeHeader("deviceId")
                         builder.removeHeader("appkey")
-                        builder.removeHeader("channelid")
+                        builder.removeHeader("appname")
+                        builder.removeHeader("x-platform")
                         builder.removeHeader("channel_id")
-                        builder.removeHeader("srno")
-                        builder.removeHeader("usergroup")
-                        builder.removeHeader("lbcookie")
-                        builder.removeHeader("versionCode")
-                        builder.removeHeader("os")
-                        builder.removeHeader("osVersion")
-                        builder.removeHeader("devicetype")
                         builder.removeHeader("isott")
                         builder.removeHeader("languageId")
+                        builder.removeHeader("userId")
+                        if (useMinimalJioCdnHeaders) {
+                            builder.removeHeader("ssotoken")
+                            builder.removeHeader("crmid")
+                            builder.removeHeader("uniqueId")
+                            builder.removeHeader("subscriberId")
+                            builder.removeHeader("deviceId")
+                            builder.removeHeader("channelid")
+                            builder.removeHeader("srno")
+                            builder.removeHeader("usergroup")
+                            builder.removeHeader("lbcookie")
+                            builder.removeHeader("versionCode")
+                            builder.removeHeader("os")
+                            builder.removeHeader("osVersion")
+                            builder.removeHeader("devicetype")
+                        }
                     }
 
                     val mergedCookies = linkedMapOf<String, String>()
@@ -459,7 +506,11 @@ object StreamPlayerEngine {
                             mergedCookies[pair.substring(0, eq).trim()] = pair.substring(eq + 1).trim()
                         }
                     }
-                    // 3. Overlay fresh cookies issued by Jio/Akamai CDN Set-Cookie responses
+                    // 3. Overlay any signed token cookies harvested from 302 redirect URLs
+                    dynamicRedirectCookie.forEach { (k, v) ->
+                        if (k.isNotBlank() && v.isNotBlank()) mergedCookies[k] = v
+                    }
+                    // 4. Overlay fresh cookies issued by Jio/Akamai CDN Set-Cookie responses
                     val now = System.currentTimeMillis()
                     scopedCookieStore["__jio_cdn__"].orEmpty()
                         .filter { it.expiresAt >= now }

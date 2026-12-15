@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +18,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,51 +25,46 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.jiotv.JioTvMetadata
 import com.example.data.model.CatalogPriority
@@ -73,45 +72,54 @@ import com.example.data.model.MediaItemEntity
 import com.example.ui.components.BrowsePageSkeleton
 import com.example.ui.components.MacPortalProgressCard
 import com.example.ui.components.StreamFlixIcons
-import com.example.ui.theme.AmbientIndigo
-import com.example.ui.theme.CharcoalSurface
-import com.example.ui.theme.CrimsonBright
-import com.example.ui.theme.ElevatedCardSurface
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassSurface
-import com.example.ui.theme.GoldAccent
-import com.example.ui.theme.HighCardSurface
-import com.example.ui.theme.KidsBlue
-import com.example.ui.theme.LivePulseRed
+import com.example.ui.components.VistaarCanvasBlack
+import com.example.ui.components.VistaarIconTileBg
+import com.example.ui.components.VistaarJioBlue
+import com.example.ui.components.VistaarJioCyan
+import com.example.ui.components.VistaarJioTvSignInPrompt
+import com.example.ui.components.VistaarLiveBadgeRed
+import com.example.ui.components.VistaarNoMatchingChannels
+import com.example.ui.components.VistaarPillBorder
+import com.example.ui.components.VistaarPillContainer
+import com.example.ui.components.VistaarProgressBlue
+import com.example.ui.components.VistaarProgressTrack
+import com.example.ui.components.VistaarRightPreviewPane
+import com.example.ui.components.VistaarScheduleDialog
+import com.example.ui.components.VistaarSelectedSurface
+import com.example.ui.components.VistaarSubtleSurface
+import com.example.ui.components.VistaarTextMuted
+import com.example.ui.components.VistaarTextSecondary
+import com.example.ui.components.computeLiveProgramSlot
 import com.example.ui.theme.MatchGreen
-import com.example.ui.theme.MutedText
-import com.example.ui.theme.NetflixCrimson
-import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SilverText
-import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.StreamFlixUiState
-
-private val VistaarJioBlue = Color(0xFF0A66FF)
-private val VistaarJioCyan = Color(0xFF28B5F6)
-private val VistaarSidebarBg = Color(0xFF0C0E18)
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class VistaarLiveTab(val label: String) {
-    ALL("All Channels"),
-    JIOTV("JioTV"),
+    ALL("Guide"),
+    JIOTV("Jio TV"),
     HD("HD"),
     FAVORITES("Favourites"),
-    IPTV("IPTV / MAC")
+    IPTV("Free TV")
+}
+
+private enum class SidebarFilterMode {
+    GENRE,
+    LANGUAGE
 }
 
 /**
- * Vistaar-inspired Live TV Channel Browser:
- * - Customizable top tabs (All Channels, JioTV, HD, Favourites, IPTV / MAC)
- * - Dual Genre + Language filtering (mirroring Vistaar's JioTV/IPTV guide)
- * - Side-by-side Category Sidebar + Focused Channel Preview Stage + 16:9 Grid on Android TV / Wide screens
- * - Compact stacked Live Preview + Filter Strip + 2-column Grid on Mobile
- * - Seamless inline JioTV OTP sign-in banner & account controls
+ * Vistaar-style 3-Pane Live TV Screen:
+ * - Floating center pill navigation bar (Search, Home, Jio TV, Free TV, HD, Guide, Favourites)
+ *   plus live status counter, ticking clock, Refresh, and Settings buttons
+ * - Left pane: Genre / Language segmented toggle + category list with right-aligned channel counts
+ * - Middle pane: Numbered live channel list with rounded logo tiles, active show title,
+ *   sky-blue live progress bar, and crisp red LIVE badge
+ * - Right pane: 16:9 Live Preview Card, programme metadata, timeline bar, Watch + Schedule buttons
  */
 @Composable
 fun LiveTvChannelsScreen(
@@ -125,6 +133,8 @@ fun LiveTvChannelsScreen(
     onSyncJioTv: () -> Unit,
     onOpenCategoryManager: () -> Unit,
     onOpenPlaylists: () -> Unit,
+    onNavigateHome: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
     initialTab: VistaarLiveTab = VistaarLiveTab.ALL,
     topOverlay: (@Composable () -> Unit)? = null
@@ -133,11 +143,33 @@ fun LiveTvChannelsScreen(
     val hiddenCategories = uiState.settings.hiddenCategories
     val pinnedCategories = uiState.settings.pinnedCategories
 
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    val defaultTab = remember(initialTab, uiState.jioTvLiveChannels.size) {
+        if (initialTab == VistaarLiveTab.ALL && uiState.jioTvLiveChannels.isNotEmpty()) {
+            VistaarLiveTab.JIOTV
+        } else {
+            initialTab
+        }
+    }
+    var activeTab by remember(initialTab) { mutableStateOf(defaultTab) }
+    var filterMode by remember { mutableStateOf(SidebarFilterMode.GENRE) }
     var selectedGenre by remember { mutableStateOf<String?>(null) }
     var selectedLanguage by remember { mutableStateOf<String?>(null) }
+    var searchExpanded by remember { mutableStateOf(false) }
     var channelQuery by remember { mutableStateOf("") }
     var focusedChannelId by remember { mutableStateOf<Long?>(null) }
+    var showScheduleForChannel by remember { mutableStateOf<MediaItemEntity?>(null) }
+
+    // Ticking live clock for header time + broadcast progress bars
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    val clockText = remember(nowMs / 30_000L) {
+        SimpleDateFormat("h:mm a", Locale.US).format(Date(nowMs))
+    }
 
     val visibleLiveItems = remember(uiState.liveItems, hiddenCategories) {
         if (hiddenCategories.isEmpty()) {
@@ -165,18 +197,23 @@ fun LiveTvChannelsScreen(
     val genreCounts = remember(tabScopedChannels) {
         tabScopedChannels.groupingBy { it.groupTitle.ifBlank { "Live TV" } }.eachCount()
     }
-
     val availableGenres = remember(genreCounts, pinnedCategories) {
         CatalogPriority.sortCategoriesWithPins(genreCounts.keys.toList(), pinnedCategories)
     }
 
-    val availableLanguages = remember(tabScopedChannels) {
-        val detected = tabScopedChannels.mapNotNull { item ->
-            JioTvMetadata.inferLanguage(item.channelLanguage, item.groupTitle, item.title)
-                .takeIf { it.isNotBlank() }
-        }.toSet()
-        val ordered = JioTvMetadata.preferredLanguageOrder.filter { it in detected }
-        val extras = (detected - ordered.toSet()).sorted()
+    val languageCounts = remember(tabScopedChannels) {
+        tabScopedChannels
+            .mapNotNull { item ->
+                JioTvMetadata.inferLanguage(item.channelLanguage, item.groupTitle, item.title)
+                    .takeIf { it.isNotBlank() }
+            }
+            .groupingBy { it }
+            .eachCount()
+    }
+    val availableLanguages = remember(languageCounts) {
+        val keys = languageCounts.keys
+        val ordered = JioTvMetadata.preferredLanguageOrder.filter { it in keys }
+        val extras = (keys - ordered.toSet()).sorted()
         ordered + extras
     }
 
@@ -195,12 +232,18 @@ fun LiveTvChannelsScreen(
         }
     }
 
-    val previewChannel = remember(focusedChannelId, filteredChannels) {
-        filteredChannels.firstOrNull { it.id == focusedChannelId } ?: filteredChannels.firstOrNull()
+    val previewIndex = remember(focusedChannelId, filteredChannels) {
+        val idx = filteredChannels.indexOfFirst { it.id == focusedChannelId }
+        if (idx >= 0) idx else 0
     }
+    val previewChannel = filteredChannels.getOrNull(previewIndex)
 
     if (!uiState.isCatalogLoaded) {
-        Column(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(VistaarCanvasBlack)
+        ) {
             topOverlay?.invoke()
             BrowsePageSkeleton(
                 isWideScreen = isWideScreen,
@@ -216,48 +259,111 @@ fun LiveTvChannelsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBlack)
+            .background(VistaarCanvasBlack)
     ) {
         topOverlay?.invoke()
 
-        // Vistaar Top Tabs + Inline Search + JioTV Status Bar
-        VistaarLiveTopControlBar(
+        // Vistaar Floating Top Bar (Brand | Center Floating Pill Tabs | Status + Clock + Refresh + Settings)
+        VistaarHeaderNavigationBar(
             activeTab = activeTab,
-            jioLoggedIn = uiState.jioTvSession.isLoggedIn,
-            jioCount = uiState.jioTvLiveChannels.size,
-            favCount = uiState.favoriteLiveChannels.size,
+            isWideScreen = isWideScreen,
+            searchExpanded = searchExpanded,
+            clockText = clockText,
+            visibleCount = filteredChannels.size,
             totalCount = visibleLiveItems.size,
-            searchQuery = channelQuery,
+            jioLoggedIn = uiState.jioTvSession.isLoggedIn,
+            onNavigateHome = onNavigateHome,
+            onToggleSearch = {
+                searchExpanded = !searchExpanded
+                if (!searchExpanded) channelQuery = ""
+            },
             onSelectTab = { next ->
                 activeTab = next
                 selectedGenre = null
                 selectedLanguage = null
             },
-            onSearchChange = { channelQuery = it },
-            onOpenJioTvLogin = onOpenJioTvLogin,
-            onOpenCategoryManager = onOpenCategoryManager,
-            isWideScreen = isWideScreen
+            onRefreshClick = {
+                if (uiState.jioTvSession.isLoggedIn) onSyncJioTv() else onOpenJioTvLogin()
+            },
+            onSettingsClick = if (isWideScreen) onOpenSettings else onOpenCategoryManager
         )
+
+        // Expandable Inline Search Strip
+        AnimatedVisibility(
+            visible = searchExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isWideScreen) 24.dp else 14.dp, vertical = 6.dp)
+            ) {
+                OutlinedTextField(
+                    value = channelQuery,
+                    onValueChange = { channelQuery = it },
+                    placeholder = {
+                        Text(
+                            "Search channels by name, category, or number…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VistaarTextMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = VistaarTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                if (channelQuery.isNotBlank()) channelQuery = "" else searchExpanded = false
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close search",
+                                tint = VistaarTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = VistaarPillContainer,
+                        unfocusedContainerColor = VistaarPillContainer,
+                        focusedBorderColor = PureWhite.copy(alpha = 0.65f),
+                        unfocusedBorderColor = VistaarPillBorder,
+                        focusedTextColor = PureWhite,
+                        unfocusedTextColor = PureWhite,
+                        cursorColor = PureWhite
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vistaar_live_search_input")
+                )
+            }
+        }
 
         val activeSyncProgress = uiState.sourceSyncProgress
         if (uiState.isImportingPlaylist && activeSyncProgress != null) {
             MacPortalProgressCard(
                 progress = activeSyncProgress,
                 compact = true,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
             )
         }
 
-        // Empty JioTV / No Live Channels State -> Vistaar JioTV Sign-In Prompt
+        // Empty JioTV tab -> Sign-In Prompt
         if (activeTab == VistaarLiveTab.JIOTV && !uiState.jioTvSession.isLoggedIn) {
             VistaarJioTvSignInPrompt(
                 onSignInWithJio = onOpenJioTvLogin,
                 onBrowseOtherSources = {
-                    if (visibleLiveItems.isNotEmpty()) {
-                        activeTab = VistaarLiveTab.ALL
-                    } else {
-                        onOpenPlaylists()
-                    }
+                    if (visibleLiveItems.isNotEmpty()) activeTab = VistaarLiveTab.ALL else onOpenPlaylists()
                 },
                 hasOtherLiveSources = visibleLiveItems.isNotEmpty(),
                 modifier = Modifier
@@ -280,93 +386,111 @@ fun LiveTvChannelsScreen(
         }
 
         if (isWideScreen) {
-            // Vistaar Android TV Master-Detail Layout: Left Category Sidebar + Right Preview & Channel Grid
+            // Exact 3-Pane Vistaar Layout: Left Genre/Language Sidebar | Middle Channel List | Right Live Preview
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp)
             ) {
-                VistaarCategorySidebar(
+                // LEFT PANE: Genre / Language Toggle + Category Counts List
+                VistaarCategorySidebarPane(
+                    filterMode = filterMode,
                     genres = availableGenres,
                     genreCounts = genreCounts,
+                    languages = availableLanguages,
+                    languageCounts = languageCounts,
                     totalCount = tabScopedChannels.size,
                     selectedGenre = selectedGenre,
-                    jioSessionConnected = uiState.jioTvSession.isLoggedIn,
+                    selectedLanguage = selectedLanguage,
+                    jioLoggedIn = uiState.jioTvSession.isLoggedIn,
                     jioMaskedNumber = uiState.jioTvSession.maskedMobileNumber,
+                    onSelectFilterMode = { filterMode = it },
                     onSelectGenre = { selectedGenre = it },
+                    onSelectLanguage = { selectedLanguage = it },
                     onOpenJioTvLogin = onOpenJioTvLogin,
-                    onSyncJioTv = onSyncJioTv,
                     modifier = Modifier
-                        .width(236.dp)
+                        .width(214.dp)
                         .fillMaxHeight()
                 )
 
-                Column(
+                // MIDDLE PANE: Clean Numbered Live Channel List
+                Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.06f)
                         .fillMaxHeight()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (availableLanguages.isNotEmpty()) {
-                        VistaarLanguageStrip(
-                            languages = availableLanguages,
-                            selectedLanguage = selectedLanguage,
-                            onSelectLanguage = { selectedLanguage = if (selectedLanguage == it) null else it }
-                        )
-                    }
-
-                    previewChannel?.let { channel ->
-                        VistaarLivePreviewStage(
-                            channel = channel,
-                            isLocked = isItemLocked(channel),
-                            isFavorite = channel.favoriteChannelKey() in favoriteKeys,
-                            isCompact = false,
-                            onWatchNow = { onPlayClick(channel) },
-                            onToggleFavorite = { onToggleFavoriteChannel(channel) },
-                            onExternalPlay = { onExternalPlayClick(channel) }
-                        )
-                    }
-
                     if (filteredChannels.isEmpty()) {
                         VistaarNoMatchingChannels(
                             onClearFilters = {
                                 selectedGenre = null
                                 selectedLanguage = null
                                 channelQuery = ""
-                            },
-                            modifier = Modifier.weight(1f)
+                            }
                         )
                     } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 190.dp),
-                            contentPadding = PaddingValues(bottom = 84.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxSize()
                                 .testTag("vistaar_live_channel_grid")
                         ) {
-                            items(filteredChannels, key = { "vlive_${it.id}" }) { channel ->
-                                VistaarChannelTile(
+                            itemsIndexed(
+                                items = filteredChannels,
+                                key = { _, ch -> "vlive_${ch.id}" }
+                            ) { index, channel ->
+                                val isSelected = previewChannel?.id == channel.id
+                                VistaarNumberedChannelRow(
+                                    indexNumber = index + 1,
                                     channel = channel,
-                                    isSelected = previewChannel?.id == channel.id,
+                                    nowMs = nowMs,
+                                    isSelected = isSelected,
                                     isLocked = isItemLocked(channel),
                                     isFavorite = channel.favoriteChannelKey() in favoriteKeys,
                                     onFocused = { focusedChannelId = channel.id },
-                                    onToggleFavorite = { onToggleFavoriteChannel(channel) },
                                     onClick = {
-                                        focusedChannelId = channel.id
-                                        onPlayClick(channel)
-                                    }
+                                        if (isSelected) {
+                                            onPlayClick(channel)
+                                        } else {
+                                            focusedChannelId = channel.id
+                                        }
+                                    },
+                                    onLongClick = { onToggleFavoriteChannel(channel) }
                                 )
                             }
                         }
                     }
                 }
+
+                // RIGHT PANE: 16:9 Live Preview Card + Programme Details + Watch / Schedule Buttons
+                Box(
+                    modifier = Modifier
+                        .weight(0.94f)
+                        .fillMaxHeight()
+                ) {
+                    previewChannel?.let { channel ->
+                        VistaarRightPreviewPane(
+                            channel = channel,
+                            displayIndex = previewIndex + 1,
+                            nowMs = nowMs,
+                            isLocked = isItemLocked(channel),
+                            isFavorite = channel.favoriteChannelKey() in favoriteKeys,
+                            isCompact = false,
+                            onWatchNow = { onPlayClick(channel) },
+                            onOpenSchedule = { showScheduleForChannel = channel },
+                            onToggleFavorite = { onToggleFavoriteChannel(channel) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 24.dp)
+                        )
+                    }
+                }
             }
         } else {
-            // Compact Mobile Vistaar Layout: Live Preview + Genre Strip + Language Strip + 2-Column Channel Grid
+            // Compact Mobile Adaptation: Genre/Language Strip + Preview Stage + Numbered Channel List
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -374,58 +498,19 @@ fun LiveTvChannelsScreen(
                     .padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (availableGenres.size > 1) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        item {
-                            FilterChip(
-                                selected = selectedGenre == null,
-                                onClick = { selectedGenre = null },
-                                label = { Text("All Genres (${tabScopedChannels.size})") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = PureWhite,
-                                    selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCardSurface,
-                                    labelColor = SilverText
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selectedGenre == null,
-                                    borderColor = SubtleBorder
-                                )
-                            )
-                        }
-                        items(availableGenres, key = { "mgenre_$it" }) { genre ->
-                            val selected = selectedGenre == genre
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedGenre = if (selected) null else genre },
-                                label = { Text("$genre (${genreCounts[genre] ?: 0})") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = NetflixCrimson,
-                                    selectedLabelColor = PureWhite,
-                                    containerColor = ElevatedCardSurface,
-                                    labelColor = SilverText
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = SubtleBorder
-                                )
-                            )
-                        }
-                    }
-                }
-
-                if (availableLanguages.isNotEmpty()) {
-                    VistaarLanguageStrip(
-                        languages = availableLanguages,
-                        selectedLanguage = selectedLanguage,
-                        onSelectLanguage = { selectedLanguage = if (selectedLanguage == it) null else it }
-                    )
-                }
+                VistaarCompactFilterHeader(
+                    filterMode = filterMode,
+                    genres = availableGenres,
+                    genreCounts = genreCounts,
+                    languages = availableLanguages,
+                    languageCounts = languageCounts,
+                    totalCount = tabScopedChannels.size,
+                    selectedGenre = selectedGenre,
+                    selectedLanguage = selectedLanguage,
+                    onSelectFilterMode = { filterMode = it },
+                    onSelectGenre = { selectedGenre = it },
+                    onSelectLanguage = { selectedLanguage = it }
+                )
 
                 if (filteredChannels.isEmpty()) {
                     VistaarNoMatchingChannels(
@@ -437,40 +522,50 @@ fun LiveTvChannelsScreen(
                         modifier = Modifier.weight(1f)
                     )
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                    LazyColumn(
                         contentPadding = PaddingValues(bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("vistaar_live_channel_grid")
                     ) {
                         if (previewChannel != null) {
-                            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                                VistaarLivePreviewStage(
+                            item(key = "mobile_preview_stage") {
+                                VistaarRightPreviewPane(
                                     channel = previewChannel,
+                                    displayIndex = previewIndex + 1,
+                                    nowMs = nowMs,
                                     isLocked = isItemLocked(previewChannel),
                                     isFavorite = previewChannel.favoriteChannelKey() in favoriteKeys,
                                     isCompact = true,
                                     onWatchNow = { onPlayClick(previewChannel) },
+                                    onOpenSchedule = { showScheduleForChannel = previewChannel },
                                     onToggleFavorite = { onToggleFavoriteChannel(previewChannel) },
-                                    onExternalPlay = { onExternalPlayClick(previewChannel) }
+                                    modifier = Modifier.padding(bottom = 10.dp)
                                 )
                             }
                         }
-                        items(filteredChannels, key = { "vlive_m_${it.id}" }) { channel ->
-                            VistaarChannelTile(
+                        itemsIndexed(
+                            items = filteredChannels,
+                            key = { _, ch -> "vlive_m_${ch.id}" }
+                        ) { index, channel ->
+                            val isSelected = previewChannel?.id == channel.id
+                            VistaarNumberedChannelRow(
+                                indexNumber = index + 1,
                                 channel = channel,
-                                isSelected = previewChannel?.id == channel.id,
+                                nowMs = nowMs,
+                                isSelected = isSelected,
                                 isLocked = isItemLocked(channel),
                                 isFavorite = channel.favoriteChannelKey() in favoriteKeys,
                                 onFocused = { focusedChannelId = channel.id },
-                                onToggleFavorite = { onToggleFavoriteChannel(channel) },
                                 onClick = {
-                                    focusedChannelId = channel.id
-                                    onPlayClick(channel)
-                                }
+                                    if (isSelected) {
+                                        onPlayClick(channel)
+                                    } else {
+                                        focusedChannelId = channel.id
+                                    }
+                                },
+                                onLongClick = { onToggleFavoriteChannel(channel) }
                             )
                         }
                     }
@@ -478,339 +573,487 @@ fun LiveTvChannelsScreen(
             }
         }
     }
+
+    showScheduleForChannel?.let { schedChannel ->
+        VistaarScheduleDialog(
+            channel = schedChannel,
+            nowMs = nowMs,
+            isFavorite = schedChannel.favoriteChannelKey() in favoriteKeys,
+            onWatchNow = { onPlayClick(schedChannel) },
+            onExternalPlay = { onExternalPlayClick(schedChannel) },
+            onToggleFavorite = { onToggleFavoriteChannel(schedChannel) },
+            onDismiss = { showScheduleForChannel = null }
+        )
+    }
 }
 
 @Composable
-private fun VistaarLiveTopControlBar(
+private fun VistaarHeaderNavigationBar(
     activeTab: VistaarLiveTab,
-    jioLoggedIn: Boolean,
-    jioCount: Int,
-    favCount: Int,
+    isWideScreen: Boolean,
+    searchExpanded: Boolean,
+    clockText: String,
+    visibleCount: Int,
     totalCount: Int,
-    searchQuery: String,
+    jioLoggedIn: Boolean,
+    onNavigateHome: () -> Unit,
+    onToggleSearch: () -> Unit,
     onSelectTab: (VistaarLiveTab) -> Unit,
-    onSearchChange: (String) -> Unit,
-    onOpenJioTvLogin: () -> Unit,
-    onOpenCategoryManager: () -> Unit,
-    isWideScreen: Boolean
+    onRefreshClick: () -> Unit,
+    onSettingsClick: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(AmbientIndigo.copy(alpha = 0.35f), ObsidianBlack)
-                )
-            )
-            .padding(horizontal = if (isWideScreen) 20.dp else 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+    val pillTabs = remember {
+        listOf(
+            VistaarLiveTab.JIOTV,
+            VistaarLiveTab.IPTV,
+            VistaarLiveTab.HD,
+            VistaarLiveTab.ALL,
+            VistaarLiveTab.FAVORITES
+        )
+    }
+
+    if (isWideScreen) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Top-Left Brand Mark
+            Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onNavigateHome)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .testTag("vistaar_brand_home_button")
             ) {
-                items(VistaarLiveTab.entries) { tab ->
-                    val selected = activeTab == tab
-                    val tabText = when (tab) {
-                        VistaarLiveTab.ALL -> "${tab.label} ($totalCount)"
-                        VistaarLiveTab.JIOTV -> if (jioLoggedIn) "JioTV ($jioCount)" else "JioTV · Sign In"
-                        VistaarLiveTab.FAVORITES -> if (favCount > 0) "★ Favourites ($favCount)" else "★ Favourites"
-                        else -> tab.label
-                    }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectTab(tab) },
-                        label = {
-                            Text(
-                                text = tabText,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = if (tab == VistaarLiveTab.JIOTV) VistaarJioBlue else NetflixCrimson,
-                            selectedLabelColor = PureWhite,
-                            containerColor = GlassSurface,
-                            labelColor = SilverText
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = if (tab == VistaarLiveTab.JIOTV && !selected) VistaarJioCyan.copy(alpha = 0.45f) else GlassBorder
-                        ),
-                        modifier = Modifier.testTag("vistaar_live_tab_${tab.name.lowercase()}")
-                    )
-                }
-            }
-
-            if (isWideScreen) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Filter channels…", style = MaterialTheme.typography.bodySmall) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = SilverText,
-                            modifier = Modifier.size(18.dp)
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = PureWhite,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "S",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.sp
+                            ),
+                            color = VistaarCanvasBlack
                         )
-                    },
-                    trailingIcon = if (searchQuery.isNotBlank()) {
-                        {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear filter",
-                                    tint = SilverText,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CharcoalSurface,
-                        unfocusedContainerColor = CharcoalSurface,
-                        focusedBorderColor = PureWhite,
-                        unfocusedBorderColor = SubtleBorder,
-                        focusedTextColor = PureWhite,
-                        unfocusedTextColor = PureWhite,
-                        cursorColor = NetflixCrimson
+                    }
+                }
+                Text(
+                    text = "StreamFlix",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.2.sp
                     ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .width(230.dp)
-                        .testTag("vistaar_live_search_input")
+                    color = PureWhite
                 )
             }
 
+            // Center Floating Pill Bar (Search | Home | Jio TV | Free TV | HD | Guide | Favourites)
             Surface(
-                onClick = onOpenJioTvLogin,
-                shape = RoundedCornerShape(10.dp),
-                color = if (jioLoggedIn) MatchGreen.copy(alpha = 0.16f) else VistaarJioBlue.copy(alpha = 0.22f),
-                border = BorderStroke(1.dp, if (jioLoggedIn) MatchGreen.copy(alpha = 0.6f) else VistaarJioCyan),
-                modifier = Modifier.testTag("vistaar_jiotv_account_pill")
+                shape = CircleShape,
+                color = VistaarPillContainer,
+                border = BorderStroke(1.dp, VistaarPillBorder)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Box(
+                    // Search icon inside pill
+                    Surface(
+                        onClick = onToggleSearch,
+                        shape = CircleShape,
+                        color = if (searchExpanded) VistaarSelectedSurface else Color.Transparent,
                         modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (jioLoggedIn) MatchGreen else VistaarJioCyan)
-                    )
-                    Text(
-                        text = if (jioLoggedIn) "JioTV" else "Jio Login",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = PureWhite
-                    )
-                }
-            }
-
-            if (isWideScreen) {
-                OutlinedButton(
-                    onClick = onOpenCategoryManager,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("vistaar_manage_groups_button")
-                ) {
-                    Icon(
-                        imageVector = StreamFlixIcons.Tune,
-                        contentDescription = "Manage groups",
-                        tint = PureWhite,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-
-        if (!isWideScreen) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search live channels or number…", style = MaterialTheme.typography.bodySmall) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        tint = SilverText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                trailingIcon = if (searchQuery.isNotBlank()) {
-                    {
-                        IconButton(onClick = { onSearchChange("") }) {
+                            .size(38.dp)
+                            .testTag("vistaar_search_toggle_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear search",
-                                tint = SilverText,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = "Search channels",
+                                tint = if (searchExpanded) PureWhite else VistaarTextSecondary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                } else {
-                    null
-                },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = CharcoalSurface,
-                    unfocusedContainerColor = CharcoalSurface,
-                    focusedBorderColor = PureWhite,
-                    unfocusedBorderColor = SubtleBorder,
-                    focusedTextColor = PureWhite,
-                    unfocusedTextColor = PureWhite,
-                    cursorColor = NetflixCrimson
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("vistaar_live_search_input")
-            )
+
+                    // Home pill link
+                    VistaarTopPillItem(
+                        label = "Home",
+                        selected = false,
+                        onClick = onNavigateHome,
+                        testTag = "vistaar_pill_home"
+                    )
+
+                    pillTabs.forEach { tab ->
+                        VistaarTopPillItem(
+                            label = tab.label,
+                            selected = activeTab == tab,
+                            onClick = { onSelectTab(tab) },
+                            testTag = "vistaar_live_tab_${tab.name.lowercase()}"
+                        )
+                    }
+                }
+            }
+
+            // Right Status Counter + Ticking Clock + Circular Refresh + Circular Settings
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "$visibleCount/$totalCount",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VistaarTextMuted
+                )
+                Text(
+                    text = clockText,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = PureWhite
+                )
+                Surface(
+                    onClick = onRefreshClick,
+                    shape = CircleShape,
+                    color = VistaarPillContainer,
+                    border = BorderStroke(1.dp, VistaarPillBorder),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("vistaar_jiotv_account_pill")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = if (jioLoggedIn) "Sync JioTV channels" else "Login to JioTV",
+                            tint = if (jioLoggedIn) VistaarTextSecondary else VistaarJioCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onSettingsClick,
+                    shape = CircleShape,
+                    color = VistaarPillContainer,
+                    border = BorderStroke(1.dp, VistaarPillBorder),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("vistaar_manage_groups_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = VistaarTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        // Compact Mobile Header: Scrollable Floating Pill Bar + Compact Clock/Refresh Row
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = VistaarPillContainer,
+                    border = BorderStroke(1.dp, VistaarPillBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            Surface(
+                                onClick = onToggleSearch,
+                                shape = CircleShape,
+                                color = if (searchExpanded) VistaarSelectedSurface else Color.Transparent,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .testTag("vistaar_search_toggle_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = "Search channels",
+                                        tint = if (searchExpanded) PureWhite else VistaarTextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        items(pillTabs) { tab ->
+                            VistaarTopPillItem(
+                                label = tab.label,
+                                selected = activeTab == tab,
+                                onClick = { onSelectTab(tab) },
+                                testTag = "vistaar_live_tab_${tab.name.lowercase()}"
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = onRefreshClick,
+                    shape = CircleShape,
+                    color = VistaarPillContainer,
+                    border = BorderStroke(1.dp, VistaarPillBorder),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("vistaar_jiotv_account_pill")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Sync JioTV",
+                            tint = if (jioLoggedIn) VistaarTextSecondary else VistaarJioCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun VistaarCategorySidebar(
+private fun VistaarTopPillItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> VistaarSelectedSurface
+            focused -> VistaarSubtleSurface
+            else -> Color.Transparent
+        },
+        label = "pill_item_bg"
+    )
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = bg,
+        border = if (focused) BorderStroke(1.5.dp, PureWhite) else null,
+        modifier = Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 13.sp
+            ),
+            color = if (selected || focused) PureWhite else VistaarTextSecondary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun VistaarCategorySidebarPane(
+    filterMode: SidebarFilterMode,
     genres: List<String>,
     genreCounts: Map<String, Int>,
+    languages: List<String>,
+    languageCounts: Map<String, Int>,
     totalCount: Int,
     selectedGenre: String?,
-    jioSessionConnected: Boolean,
+    selectedLanguage: String?,
+    jioLoggedIn: Boolean,
     jioMaskedNumber: String,
+    onSelectFilterMode: (SidebarFilterMode) -> Unit,
     onSelectGenre: (String?) -> Unit,
+    onSelectLanguage: (String?) -> Unit,
     onOpenJioTvLogin: () -> Unit,
-    onSyncJioTv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = VistaarSidebarBg,
-        border = BorderStroke(1.dp, SubtleBorder.copy(alpha = 0.6f)),
-        modifier = modifier
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = "CATEGORIES",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MutedText,
-                modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp)
-            )
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        // Side-by-side Genre / Language toggle matching screenshot
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VistaarSidebarModeButton(
+                label = "Genre",
+                selected = filterMode == SidebarFilterMode.GENRE,
+                onClick = { onSelectFilterMode(SidebarFilterMode.GENRE) },
+                testTag = "vistaar_mode_genre",
                 modifier = Modifier.weight(1f)
-            ) {
-                item(key = "sidebar_all") {
-                    VistaarSidebarRow(
-                        label = "All Channels",
+            )
+            VistaarSidebarModeButton(
+                label = "Language",
+                selected = filterMode == SidebarFilterMode.LANGUAGE,
+                onClick = { onSelectFilterMode(SidebarFilterMode.LANGUAGE) },
+                testTag = "vistaar_mode_language",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Category or Language vertical list with right-aligned counts
+        LazyColumn(
+            contentPadding = PaddingValues(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            if (filterMode == SidebarFilterMode.GENRE) {
+                item(key = "genre_all") {
+                    VistaarSidebarCategoryRow(
+                        label = "All channels",
                         count = totalCount,
                         selected = selectedGenre == null,
                         onClick = { onSelectGenre(null) }
                     )
                 }
-                items(genres, key = { "sidebar_$it" }) { genre ->
-                    VistaarSidebarRow(
+                items(genres, key = { "genre_$it" }) { genre ->
+                    VistaarSidebarCategoryRow(
                         label = genre,
                         count = genreCounts[genre] ?: 0,
                         selected = selectedGenre == genre,
                         onClick = { onSelectGenre(genre) }
                     )
                 }
-            }
-
-            HorizontalDivider(color = SubtleBorder.copy(alpha = 0.7f))
-
-            // JioTV quick account footer in Vistaar sidebar
-            Surface(
-                onClick = onOpenJioTvLogin,
-                color = if (jioSessionConnected) ElevatedCardSurface else VistaarJioBlue.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (jioSessionConnected) MatchGreen.copy(alpha = 0.45f) else VistaarJioCyan.copy(alpha = 0.6f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (jioSessionConnected) "JioTV Signed In" else "Login with JioTV",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (jioSessionConnected) jioMaskedNumber else "Watch 800+ live channels",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SilverText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (jioSessionConnected) {
-                        IconButton(
-                            onClick = onSyncJioTv,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Sync JioTV guide",
-                                tint = VistaarJioCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+            } else {
+                item(key = "lang_all") {
+                    VistaarSidebarCategoryRow(
+                        label = "All languages",
+                        count = totalCount,
+                        selected = selectedLanguage == null,
+                        onClick = { onSelectLanguage(null) }
+                    )
                 }
+                items(languages, key = { "lang_$it" }) { lang ->
+                    VistaarSidebarCategoryRow(
+                        label = lang,
+                        count = languageCounts[lang] ?: 0,
+                        selected = selectedLanguage == lang,
+                        onClick = { onSelectLanguage(lang) }
+                    )
+                }
+            }
+        }
+
+        // Subtle JioTV account footer pill
+        Surface(
+            onClick = onOpenJioTvLogin,
+            shape = RoundedCornerShape(10.dp),
+            color = VistaarSubtleSurface,
+            border = BorderStroke(
+                1.dp,
+                if (jioLoggedIn) MatchGreen.copy(alpha = 0.35f) else VistaarJioCyan.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("vistaar_sidebar_jio_footer")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (jioLoggedIn) MatchGreen else VistaarJioCyan)
+                )
+                Text(
+                    text = if (jioLoggedIn) jioMaskedNumber.ifBlank { "JioTV Connected" } else "Sign in with Jio",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = PureWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
 }
 
 @Composable
-private fun VistaarSidebarRow(
+private fun VistaarSidebarModeButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = if (selected) VistaarSelectedSurface else VistaarSubtleSurface,
+        label = "mode_btn_bg"
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = if (focused) BorderStroke(1.5.dp, PureWhite) else null,
+        modifier = modifier
+            .height(40.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .testTag(testTag)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.sp
+                ),
+                color = if (selected || focused) PureWhite else VistaarTextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun VistaarSidebarCategoryRow(
     label: String,
     count: Int,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bgColor by animateColorAsState(
+    val bg by animateColorAsState(
         targetValue = when {
-            selected -> NetflixCrimson.copy(alpha = 0.24f)
-            focused -> HighCardSurface
+            selected -> VistaarSelectedSurface
+            focused -> VistaarSubtleSurface
             else -> Color.Transparent
         },
-        label = "sidebar_row_bg"
+        label = "cat_row_bg"
     )
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = bgColor,
-        border = when {
-            focused -> BorderStroke(2.dp, PureWhite)
-            selected -> BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.65f))
-            else -> null
-        },
+        color = bg,
+        border = if (focused) BorderStroke(1.5.dp, PureWhite) else null,
         modifier = Modifier
             .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
@@ -820,607 +1063,321 @@ private fun VistaarSidebarRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
+                    fontSize = 14.sp
                 ),
-                color = if (selected || focused) PureWhite else SilverText,
+                color = if (selected || focused) PureWhite else VistaarTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                color = if (selected) VistaarTextSecondary else VistaarTextMuted
+            )
+        }
+    }
+}
+
+@Composable
+private fun VistaarCompactFilterHeader(
+    filterMode: SidebarFilterMode,
+    genres: List<String>,
+    genreCounts: Map<String, Int>,
+    languages: List<String>,
+    languageCounts: Map<String, Int>,
+    totalCount: Int,
+    selectedGenre: String?,
+    selectedLanguage: String?,
+    onSelectFilterMode: (SidebarFilterMode) -> Unit,
+    onSelectGenre: (String?) -> Unit,
+    onSelectLanguage: (String?) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            VistaarSidebarModeButton(
+                label = "Genre",
+                selected = filterMode == SidebarFilterMode.GENRE,
+                onClick = { onSelectFilterMode(SidebarFilterMode.GENRE) },
+                testTag = "vistaar_mode_genre",
+                modifier = Modifier.weight(1f)
+            )
+            VistaarSidebarModeButton(
+                label = "Language",
+                selected = filterMode == SidebarFilterMode.LANGUAGE,
+                onClick = { onSelectFilterMode(SidebarFilterMode.LANGUAGE) },
+                testTag = "vistaar_mode_language",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (filterMode == SidebarFilterMode.GENRE) {
+                item(key = "m_genre_all") {
+                    VistaarCompactFilterPill(
+                        label = "All channels",
+                        count = totalCount,
+                        selected = selectedGenre == null,
+                        onClick = { onSelectGenre(null) }
+                    )
+                }
+                items(genres, key = { "m_genre_$it" }) { genre ->
+                    VistaarCompactFilterPill(
+                        label = genre,
+                        count = genreCounts[genre] ?: 0,
+                        selected = selectedGenre == genre,
+                        onClick = { onSelectGenre(if (selectedGenre == genre) null else genre) }
+                    )
+                }
+            } else {
+                item(key = "m_lang_all") {
+                    VistaarCompactFilterPill(
+                        label = "All languages",
+                        count = totalCount,
+                        selected = selectedLanguage == null,
+                        onClick = { onSelectLanguage(null) }
+                    )
+                }
+                items(languages, key = { "m_lang_$it" }) { lang ->
+                    VistaarCompactFilterPill(
+                        label = lang,
+                        count = languageCounts[lang] ?: 0,
+                        selected = selectedLanguage == lang,
+                        onClick = { onSelectLanguage(if (selectedLanguage == lang) null else lang) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VistaarCompactFilterPill(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) VistaarSelectedSurface else VistaarSubtleSurface,
+        border = if (selected) BorderStroke(1.dp, PureWhite.copy(alpha = 0.25f)) else null
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = if (selected) PureWhite else VistaarTextSecondary
+            )
             Text(
                 text = count.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) CrimsonBright else MutedText
+                color = VistaarTextMuted
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VistaarLanguageStrip(
-    languages: List<String>,
-    selectedLanguage: String?,
-    onSelectLanguage: (String) -> Unit
-) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        item {
-            FilterChip(
-                selected = selectedLanguage == null,
-                onClick = { if (selectedLanguage != null) onSelectLanguage(selectedLanguage) },
-                label = { Text("All Languages", style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = VistaarJioCyan.copy(alpha = 0.24f),
-                    selectedLabelColor = PureWhite,
-                    containerColor = ElevatedCardSurface,
-                    labelColor = SilverText
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = selectedLanguage == null,
-                    borderColor = if (selectedLanguage == null) VistaarJioCyan else SubtleBorder
-                )
-            )
-        }
-        items(languages, key = { "lang_$it" }) { lang ->
-            val selected = selectedLanguage == lang
-            FilterChip(
-                selected = selected,
-                onClick = { onSelectLanguage(lang) },
-                label = { Text(lang, style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = VistaarJioBlue,
-                    selectedLabelColor = PureWhite,
-                    containerColor = ElevatedCardSurface,
-                    labelColor = SilverText
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = selected,
-                    borderColor = SubtleBorder
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun VistaarLivePreviewStage(
+private fun VistaarNumberedChannelRow(
+    indexNumber: Int,
     channel: MediaItemEntity,
+    nowMs: Long,
+    isSelected: Boolean,
     isLocked: Boolean,
     isFavorite: Boolean,
-    isCompact: Boolean,
-    onWatchNow: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onExternalPlay: () -> Unit
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
-    val language = JioTvMetadata.inferLanguage(channel.channelLanguage, channel.groupTitle, channel.title)
+    var focused by remember { mutableStateOf(false) }
+    val slot = remember(channel.id, nowMs / 30_000L) {
+        computeLiveProgramSlot(channel, nowMs)
+    }
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            focused -> VistaarSelectedSurface
+            isSelected -> VistaarSubtleSurface
+            else -> Color.Transparent
+        },
+        label = "channel_row_bg"
+    )
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = CharcoalSurface,
-        border = BorderStroke(1.dp, GlassBorder),
+        shape = RoundedCornerShape(12.dp),
+        color = rowBg,
+        border = if (focused) BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.85f)) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("vistaar_live_preview_stage")
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .focusable()
+            .testTag("vistaar_channel_row_${channel.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            if (channel.isJioTvChannel) VistaarJioBlue.copy(alpha = 0.24f) else NetflixCrimson.copy(alpha = 0.22f),
-                            AmbientIndigo.copy(alpha = 0.35f),
-                            CharcoalSurface
-                        )
-                    )
-                )
-                .padding(if (isCompact) 14.dp else 16.dp),
+                .padding(horizontal = 10.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Live Channel Logo Stage
-            Box(
-                modifier = Modifier
-                    .size(if (isCompact) 72.dp else 94.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(ObsidianBlack.copy(alpha = 0.85f))
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
+            // Left tabular channel index number (1, 2, 3...)
+            Text(
+                text = indexNumber.toString(),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp
+                ),
+                color = if (isSelected || focused) PureWhite else VistaarTextMuted,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(26.dp)
+            )
+
+            // Rounded square dark logo container
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = VistaarIconTileBg,
+                modifier = Modifier.size(44.dp)
             ) {
-                if (channel.logoUrl.isNotBlank()) {
-                    SubcomposeAsyncImage(
-                        model = channel.logoUrl,
-                        contentDescription = channel.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                        error = {
-                            Icon(
-                                imageVector = StreamFlixIcons.LiveTv,
-                                contentDescription = null,
-                                tint = SilverText,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    )
-                } else {
-                    Icon(
-                        imageVector = StreamFlixIcons.LiveTv,
-                        contentDescription = null,
-                        tint = SilverText,
-                        modifier = Modifier.size(34.dp)
-                    )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(6.dp)
+                ) {
+                    if (channel.logoUrl.isNotBlank()) {
+                        SubcomposeAsyncImage(
+                            model = channel.logoUrl,
+                            contentDescription = channel.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                            error = {
+                                Icon(
+                                    imageVector = StreamFlixIcons.LiveTv,
+                                    contentDescription = null,
+                                    tint = VistaarTextMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        )
+                    } else {
+                        Icon(
+                            imageVector = StreamFlixIcons.LiveTv,
+                            contentDescription = null,
+                            tint = VistaarTextMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
+            // Center Column: Channel Name + Program Subtitle + Thin Blue Live Progress Bar
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = LivePulseRed
-                    ) {
-                        Text(
-                            text = "LIVE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (channel.isJioTvChannel) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = VistaarJioBlue
-                        ) {
-                            Text(
-                                text = "JIOTV",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = PureWhite,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    if (channel.ratingLabel.equals("HD", ignoreCase = true)) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = ElevatedCardSurface,
-                            border = BorderStroke(1.dp, GlassBorder)
-                        ) {
-                            Text(
-                                text = "HD",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = PureWhite,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    if (channel.channelNumber > 0) {
-                        Text(
-                            text = "CH ${channel.channelNumber}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MutedText
-                        )
-                    }
-                }
-
-                Text(
-                    text = channel.title,
-                    style = if (isCompact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = listOfNotNull(
-                        channel.groupTitle.takeIf { it.isNotBlank() },
-                        language.takeIf { it.isNotBlank() }
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onWatchNow,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PureWhite,
-                            contentColor = ObsidianBlack
+                    Text(
+                        text = channel.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp
                         ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("vistaar_watch_live_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isLocked) "Unlock & Watch" else "Watch Live",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onToggleFavorite,
-                        border = BorderStroke(1.dp, if (isFavorite) GoldAccent else SubtleBorder),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("vistaar_favorite_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) StreamFlixIcons.Star else StreamFlixIcons.StarOutline,
-                            contentDescription = "Toggle favorite",
-                            tint = if (isFavorite) GoldAccent else PureWhite,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        if (!isCompact) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isFavorite) "Starred" else "Favourite", color = PureWhite)
-                        }
-                    }
-
-                    if (!isCompact) {
-                        OutlinedButton(
-                            onClick = onExternalPlay,
-                            border = BorderStroke(1.dp, SubtleBorder),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = StreamFlixIcons.OpenInNew,
-                                contentDescription = "External player",
-                                tint = SilverText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("External", color = SilverText)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VistaarChannelTile(
-    channel: MediaItemEntity,
-    isSelected: Boolean,
-    isLocked: Boolean,
-    isFavorite: Boolean,
-    onFocused: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onClick: () -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1f,
-        animationSpec = spring(stiffness = 500f, dampingRatio = 0.8f),
-        label = "channel_tile_scale"
-    )
-    val language = remember(channel.channelLanguage, channel.groupTitle, channel.title) {
-        JioTvMetadata.inferLanguage(channel.channelLanguage, channel.groupTitle, channel.title)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (isFocused) HighCardSurface else ElevatedCardSurface,
-        border = BorderStroke(
-            width = if (isFocused) 2.dp else 1.dp,
-            color = when {
-                isFocused -> PureWhite
-                isSelected -> NetflixCrimson.copy(alpha = 0.7f)
-                else -> GlassBorder
-            }
-        ),
-        modifier = Modifier
-            .scale(scale)
-            .fillMaxWidth()
-            .onFocusChanged {
-                isFocused = it.isFocused
-                if (it.isFocused) onFocused()
-            }
-            .clickable(onClick = onClick)
-            .focusable()
-            .testTag("vistaar_channel_tile_${channel.id}")
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 16:9 Channel Logo Stage
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(
-                                if (channel.isJioTvChannel) VistaarJioBlue.copy(alpha = 0.16f) else AmbientIndigo.copy(alpha = 0.25f),
-                                ObsidianBlack
-                            )
-                        )
+                        color = PureWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    .padding(12.dp)
-            ) {
-                if (channel.logoUrl.isNotBlank()) {
-                    SubcomposeAsyncImage(
-                        model = channel.logoUrl,
-                        contentDescription = channel.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .fillMaxSize(0.76f),
-                        error = {
-                            Icon(
-                                imageVector = StreamFlixIcons.LiveTv,
-                                contentDescription = null,
-                                tint = MutedText,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    )
-                } else {
-                    Icon(
-                        imageVector = StreamFlixIcons.LiveTv,
-                        contentDescription = null,
-                        tint = MutedText,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(32.dp)
-                    )
-                }
-
-                // Top-left live/source badge
-                Row(
-                    modifier = Modifier.align(Alignment.TopStart),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (channel.channelNumber > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = ObsidianBlack.copy(alpha = 0.78f)
-                        ) {
-                            Text(
-                                text = "#${channel.channelNumber}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SilverText,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    if (channel.isJioTvChannel) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = VistaarJioBlue.copy(alpha = 0.9f)
-                        ) {
-                            Text(
-                                text = "JIO",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = PureWhite,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Top-right favorite star / lock
-                Row(
-                    modifier = Modifier.align(Alignment.TopEnd),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
                     if (isLocked) {
                         Icon(
                             imageVector = Icons.Filled.Lock,
                             contentDescription = "Locked",
-                            tint = NetflixCrimson,
-                            modifier = Modifier.size(16.dp)
+                            tint = VistaarTextMuted,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(ObsidianBlack.copy(alpha = 0.65f))
-                            .clickable(onClick = onToggleFavorite),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) StreamFlixIcons.Star else StreamFlixIcons.StarOutline,
-                            contentDescription = "Favorite channel",
-                            tint = if (isFavorite) GoldAccent else SilverText,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-
-                // Bottom-right HD badge
-                if (channel.ratingLabel.equals("HD", ignoreCase = true)) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = ObsidianBlack.copy(alpha = 0.82f),
-                        border = BorderStroke(0.5.dp, GlassBorder),
-                        modifier = Modifier.align(Alignment.BottomEnd)
-                    ) {
+                    if (isFavorite) {
                         Text(
-                            text = "HD",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            text = "★",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFFD166)
                         )
                     }
                 }
-            }
 
-            // Channel Title + Genre/Language Footer
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
                 Text(
-                    text = channel.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = PureWhite,
+                    text = slot.programTitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = VistaarTextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = listOfNotNull(
-                        channel.groupTitle.takeIf { it.isNotBlank() },
-                        language.takeIf { it.isNotBlank() }
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun VistaarJioTvSignInPrompt(
-    onSignInWithJio: () -> Unit,
-    onBrowseOtherSources: () -> Unit,
-    hasOtherLiveSources: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier.padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = CharcoalSurface,
-            border = BorderStroke(1.dp, GlassBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                VistaarJioBlue.copy(alpha = 0.22f),
-                                CharcoalSurface
-                            )
-                        )
-                    )
-                    .padding(26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+                Spacer(modifier = Modifier.height(2.dp))
+
+                // Thin blue broadcast progress bar matching screenshot
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Brush.linearGradient(listOf(VistaarJioBlue, VistaarJioCyan))),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth(0.76f)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(VistaarProgressTrack)
                 ) {
-                    Icon(
-                        imageVector = StreamFlixIcons.LiveTv,
-                        contentDescription = null,
-                        tint = PureWhite,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-
-                Text(
-                    text = "Watch Live TV with JioTV",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = PureWhite
-                )
-
-                Text(
-                    text = "Sign in using your Jio mobile number and OTP to stream live channels included in your plan—organized by genre, language, HD, and favourites.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SilverText
-                )
-
-                Button(
-                    onClick = onSignInWithJio,
-                    colors = ButtonDefaults.buttonColors(containerColor = VistaarJioBlue, contentColor = PureWhite),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("vistaar_prompt_jio_login_button")
-                ) {
-                    Text("Sign in with Jio Number (OTP)", style = MaterialTheme.typography.labelLarge)
-                }
-
-                OutlinedButton(
-                    onClick = onBrowseOtherSources,
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text(
-                        text = if (hasOtherLiveSources) "Browse IPTV / MAC Channels" else "Add M3U or MAC Portal Instead",
-                        color = PureWhite
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(slot.progress)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(VistaarProgressBlue)
                     )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun VistaarNoMatchingChannels(
-    onClearFilters: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
-        ) {
-            Text(
-                text = "No channels match these filters",
-                style = MaterialTheme.typography.titleMedium,
-                color = PureWhite
-            )
-            OutlinedButton(
-                onClick = onClearFilters,
-                border = BorderStroke(1.dp, SubtleBorder),
-                shape = RoundedCornerShape(10.dp)
+            // Right crisp red LIVE pill badge
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = VistaarLiveBadgeRed
             ) {
-                Text("Reset Filters", color = PureWhite)
+                Text(
+                    text = "LIVE",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = PureWhite,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
             }
         }
     }
