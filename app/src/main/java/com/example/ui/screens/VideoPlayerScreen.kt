@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,10 +80,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.R
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.player.StreamPlayerEngine
@@ -203,6 +208,11 @@ fun VideoPlayerScreen(
         remoteToastTick++
     }
 
+    val isEmulatorDevice = remember { StreamPlayerEngine.isLikelyEmulator() }
+    val hasWidevineL1 = remember { StreamPlayerEngine.isWidevineL1Supported() }
+    var preferSoftwareVideo by remember(item.id) { mutableStateOf(isEmulatorDevice) }
+    var forceTextureSurface by remember(item.id) { mutableStateOf(false) }
+
     val fallbackHlsUrl = remember(item.extraHeaders) {
         StreamPlayerEngine.extractFallbackHlsUrl(item)
     }
@@ -213,13 +223,35 @@ fun VideoPlayerScreen(
             item
         }
     }
+    val useTextureView = remember(effectivePlayerItem.streamUrl, effectivePlayerItem.extraHeaders, forceTextureSurface, isEmulatorDevice, hasWidevineL1) {
+        forceTextureSurface || StreamPlayerEngine.shouldUseTextureView(
+            item = effectivePlayerItem,
+            isEmulator = isEmulatorDevice,
+            hasWidevineL1 = hasWidevineL1
+        )
+    }
+    var hasRenderedFirstFrame by remember(
+        effectivePlayerItem.id,
+        effectivePlayerItem.streamUrl,
+        effectivePlayerItem.extraHeaders,
+        retryAttempt,
+        preferSoftwareVideo,
+        useTextureView
+    ) { mutableStateOf(false) }
 
-    val exoPlayer = remember(effectivePlayerItem.id, effectivePlayerItem.streamUrl, effectivePlayerItem.extraHeaders, retryAttempt) {
+    val exoPlayer = remember(
+        effectivePlayerItem.id,
+        effectivePlayerItem.streamUrl,
+        effectivePlayerItem.extraHeaders,
+        retryAttempt,
+        preferSoftwareVideo
+    ) {
         StreamPlayerEngine.buildExoPlayer(
             context = context,
             item = effectivePlayerItem,
             retryAttempt = retryAttempt,
-            startPositionMs = lastKnownPositionRef[0]
+            startPositionMs = lastKnownPositionRef[0],
+            preferSoftwareVideoDecoder = preferSoftwareVideo
         )
     }
 
@@ -345,6 +377,17 @@ fun VideoPlayerScreen(
                     isCurrentItemSeekable = exoPlayer.isCurrentMediaItemSeekable
                     audioTracks = extractAudioTracks(exoPlayer.currentTracks)
                     subtitleTracks = extractSubtitleTracks(exoPlayer.currentTracks)
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                errorMessage = null
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0 && exoPlayer.isPlaying) {
+                    // Track valid decoded video dimensions
                 }
             }
 
@@ -479,6 +522,59 @@ fun VideoPlayerScreen(
             runCatching { exoPlayer.stop() }
             runCatching { exoPlayer.clearVideoSurface() }
             exoPlayer.release()
+        }
+    }
+
+    // First-Frame Black-Screen Watchdog: if ExoPlayer reaches STATE_READY without rendering
+    // a single video frame (e.g. emulator hardware codec or Widevine surface glitch), automatically
+    // step through HLS fallback -> TextureView -> software decoder -> fresh JioTV stream link.
+    LaunchedEffect(
+        exoPlayer,
+        isBuffering,
+        hasRenderedFirstFrame,
+        errorMessage,
+        useFallbackHls,
+        useTextureView,
+        preferSoftwareVideo
+    ) {
+        if (isBuffering || hasRenderedFirstFrame || errorMessage != null) return@LaunchedEffect
+        delay(4_500L)
+        if (hasRenderedFirstFrame || errorMessage != null) return@LaunchedEffect
+        if (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.playWhenReady) return@LaunchedEffect
+
+        when {
+            item.isJioTvChannel && !useFallbackHls && fallbackHlsUrl.isNotBlank() -> {
+                useFallbackHls = true
+                isBuffering = true
+                retryAttempt = 0
+                showToast("No video frames · Switching to JioTV HLS stream…")
+            }
+
+            !useTextureView -> {
+                forceTextureSurface = true
+                showToast("Switching to compatible video surface…")
+            }
+
+            !preferSoftwareVideo -> {
+                preferSoftwareVideo = true
+                isBuffering = true
+                showToast("Switching to software video decoder…")
+            }
+
+            item.isJioTvChannel && !hasRefreshedToken -> {
+                hasRefreshedToken = true
+                isBuffering = true
+                retryAttempt = 0
+                showToast("No video signal · Refreshing JioTV link…")
+                onRefreshStreamLink(item) { failMsg ->
+                    isBuffering = false
+                    errorMessage = failMsg
+                }
+            }
+
+            else -> {
+                errorMessage = "Video decoder produced no frames for this stream. Tap Retry or try External Player."
+            }
         }
     }
 
@@ -994,14 +1090,16 @@ fun VideoPlayerScreen(
             }
             .testTag("video_player_root")
     ) {
-        // Isolated ExoPlayer Video Surface (skips recomposition whenever HUD/scrubber updates)
+        // Isolated ExoPlayer Video Surface (TextureView for Compose/HLS/emulator reliability;
+        // SurfaceView with media-overlay z-order only for hardware Widevine L1 streams)
         VideoPlayerSurface(
             player = exoPlayer,
-            resizeMode = resizeModes[resizeModeIndex].first
+            resizeMode = resizeModes[resizeModeIndex].first,
+            useTextureView = useTextureView
         )
 
-        // Buffering Indicator with live buffer progress & anti-stall feedback
-        if (isBuffering && errorMessage == null && !isInPipMode) {
+        // Buffering & First-Frame Initialization Indicator (never leaves an unexplained silent black screen)
+        if ((isBuffering || !hasRenderedFirstFrame) && errorMessage == null && !isInPipMode) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1019,6 +1117,7 @@ fun VideoPlayerScreen(
                 ) {
                     val bufferAheadSec = ((bufferedPositionMs - currentPositionMs) / 1000L).coerceAtLeast(0L)
                     val label = when {
+                        !isBuffering && !hasRenderedFirstFrame -> "Initializing video…"
                         bufferingElapsedSec >= 5 -> "Slow server · Auto-recovering…"
                         !isLive && bufferedPercent in 1..99 -> "Buffering… $bufferedPercent%"
                         bufferAheadSec > 0L -> "Buffering stream (${bufferAheadSec}s cached)…"
@@ -2221,31 +2320,42 @@ fun VideoPlayerScreen(
 @Composable
 private fun VideoPlayerSurface(
     player: Player,
-    resizeMode: Int
+    resizeMode: Int,
+    useTextureView: Boolean
 ) {
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                this.player = player
-                useController = false
-                keepScreenOn = true
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                this.resizeMode = resizeMode
-            }
-        },
-        update = { view ->
-            if (view.player !== player) {
-                view.player = player
-            }
-            if (view.resizeMode != resizeMode) {
-                view.resizeMode = resizeMode
-            }
-        },
-        onRelease = { view ->
-            view.player = null
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+    key(useTextureView) {
+        AndroidView(
+            factory = { ctx ->
+                val layoutRes = if (useTextureView) {
+                    R.layout.streamflix_player_view_texture
+                } else {
+                    R.layout.streamflix_player_view_surface
+                }
+                (LayoutInflater.from(ctx).inflate(layoutRes, null, false) as PlayerView).apply {
+                    this.player = player
+                    useController = false
+                    keepScreenOn = true
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    this.resizeMode = resizeMode
+                    if (!useTextureView) {
+                        (videoSurfaceView as? SurfaceView)?.setZOrderMediaOverlay(true)
+                    }
+                }
+            },
+            update = { view ->
+                if (view.player !== player) {
+                    view.player = player
+                }
+                if (view.resizeMode != resizeMode) {
+                    view.resizeMode = resizeMode
+                }
+            },
+            onRelease = { view ->
+                view.player = null
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 private fun formatDuration(ms: Long): String {

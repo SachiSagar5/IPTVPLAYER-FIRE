@@ -214,7 +214,6 @@ class JioTvClient(
             }
             if (isAllowedJioCdnHost(lowerHost)) {
                 return lowerPath.contains("/proxy") ||
-                    lowerPath.contains("/fallback/") ||
                     lowerPath.endsWith(".key") ||
                     lowerPath.endsWith(".pkey") ||
                     lowerPath.contains("license")

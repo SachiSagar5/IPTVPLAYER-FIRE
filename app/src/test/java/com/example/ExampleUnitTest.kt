@@ -1326,9 +1326,26 @@ class ExampleUnitTest {
 
         // 12. Expanded key/DRM host & path detection + JWT session claim backfill + low bitrate fallback
         assertTrue(JioTvClient.isJioKeyOrApiHost("drm.media.jio.com"))
+        assertTrue(JioTvClient.isJioKeyOrApiHost("tv.media.jio.com", "/fallback/bpk-tv/ch/key.pkey"))
         assertTrue(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/fallback/bpk-tv/ch/key.pkey"))
         assertTrue(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/proxy?provider=widevine"))
         assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/bpk-tv/ch/index.m3u8"))
+        // Crucial: JioTV Broadpeak /Fallback/ HLS playlists & .ts segments are MEDIA CDN, never key/API hosts
+        assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/bpk-tv/Colors_MOB/Fallback/index.m3u8"))
+        assertFalse(JioTvClient.isJioKeyOrApiHost("jiotvmblive.cdn.jio.com", "/bpk-tv/Colors_MOB/Fallback/seg-123.ts"))
+
+        // Surface selection: TextureView for all HLS, L3, and emulators; SurfaceView only for real Widevine L1 DASH
+        val hlsJioItem = minimalItem.copy(
+            streamUrl = "https://jiotvmblive.cdn.jio.com/bpk-tv/Colors_Kannada_HD/Fallback/index.m3u8"
+        )
+        assertTrue(StreamPlayerEngine.shouldUseTextureView(hlsJioItem, isEmulator = false, hasWidevineL1 = true))
+        val drmDashItem = minimalItem.copy(
+            streamUrl = "https://jiotvpllive.cdn.jio.com/bpk-tv/Star_HD/index.mpd",
+            extraHeaders = "${com.example.data.jiotv.JioTvPlaybackResult.DRM_LICENSE_HEADER_KEY}: https://tv.media.jio.com/proxy?provider=widevine"
+        )
+        assertTrue(StreamPlayerEngine.shouldUseTextureView(drmDashItem, isEmulator = true, hasWidevineL1 = true))
+        assertTrue(StreamPlayerEngine.shouldUseTextureView(drmDashItem, isEmulator = false, hasWidevineL1 = false))
+        assertFalse(StreamPlayerEngine.shouldUseTextureView(drmDashItem, isEmulator = false, hasWidevineL1 = true))
 
         val jwtPayload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
             """{"data":{"subscriberId":"100200300","uniqueId":"uniq-xyz-99","deviceId":"dev-abc-123"}}""".toByteArray()

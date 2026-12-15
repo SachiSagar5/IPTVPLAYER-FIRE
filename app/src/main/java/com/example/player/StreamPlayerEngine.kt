@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -155,6 +156,62 @@ object StreamPlayerEngine {
         val parsed = StalkerPortalClient.parseHeaders(item.extraHeaders)
         return parsed[JioTvPlaybackResult.MINIMAL_CDN_HEADERS_KEY]
             .equals("true", ignoreCase = true)
+    }
+
+    /**
+     * Detects Android Emulator environments (AVD / Goldfish / Ranchu / Genymotion) where
+     * SurfaceView compositing inside Compose and emulated hardware codecs (`c2.goldfish.*`)
+     * frequently produce black video frames.
+     */
+    fun isLikelyEmulator(): Boolean {
+        val fingerprint = runCatching { android.os.Build.FINGERPRINT.orEmpty() }.getOrDefault("")
+        val model = runCatching { android.os.Build.MODEL.orEmpty() }.getOrDefault("")
+        val product = runCatching { android.os.Build.PRODUCT.orEmpty() }.getOrDefault("")
+        val hardware = runCatching { android.os.Build.HARDWARE.orEmpty() }.getOrDefault("")
+        val manufacturer = runCatching { android.os.Build.MANUFACTURER.orEmpty() }.getOrDefault("")
+        return fingerprint.startsWith("generic", ignoreCase = true) ||
+            fingerprint.startsWith("unknown", ignoreCase = true) ||
+            fingerprint.contains("emulator", ignoreCase = true) ||
+            model.contains("google_sdk", ignoreCase = true) ||
+            model.contains("Emulator", ignoreCase = true) ||
+            model.contains("Android SDK built for", ignoreCase = true) ||
+            manufacturer.contains("Genymotion", ignoreCase = true) ||
+            hardware.contains("goldfish", ignoreCase = true) ||
+            hardware.contains("ranchu", ignoreCase = true) ||
+            product.contains("sdk", ignoreCase = true) ||
+            product.contains("emulator", ignoreCase = true) ||
+            product.contains("simulator", ignoreCase = true)
+    }
+
+    fun isWidevineL1Supported(): Boolean = runCatching {
+        val drm = android.media.MediaDrm(C.WIDEVINE_UUID)
+        try {
+            drm.getPropertyString("securityLevel").equals("L1", ignoreCase = true)
+        } finally {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                drm.close()
+            } else {
+                @Suppress("DEPRECATION")
+                drm.release()
+            }
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Uses TextureView for all HLS/non-DRM streams, Widevine L3 devices, and Android Emulators
+     * (preventing Compose SurfaceView z-order and emulator black-screen glitches). Uses
+     * SurfaceView only for hardware-protected Widevine L1 DASH playback on real devices.
+     */
+    fun shouldUseTextureView(
+        item: MediaItemEntity,
+        isEmulator: Boolean = isLikelyEmulator(),
+        hasWidevineL1: Boolean = isWidevineL1Supported()
+    ): Boolean {
+        val mimeType = inferMimeType(item.streamUrl)
+        val hasWidevineDash = mimeType == MimeTypes.APPLICATION_MPD && extractDrmLicenseUrl(item).isNotBlank()
+        if (!hasWidevineDash) return true
+        if (isEmulator || !hasWidevineL1) return true
+        return false
     }
 
     fun resolveRequestProfile(item: MediaItemEntity, retryAttempt: Int): StreamRequestProfile {
@@ -310,7 +367,8 @@ object StreamPlayerEngine {
         context: Context,
         item: MediaItemEntity,
         retryAttempt: Int,
-        startPositionMs: Long
+        startPositionMs: Long,
+        preferSoftwareVideoDecoder: Boolean = isLikelyEmulator()
     ): ExoPlayer {
         val isLive = item.contentType == ContentType.LIVE_TV
         val bufferConfig = bufferConfigFor(item.contentType)
@@ -579,17 +637,28 @@ object StreamPlayerEngine {
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        // Use Media3's vetted per-SoC codec configuration with automatic software fallback instead of
-        // forcing async queueing on TV/emulator codecs that stall or drop frames during flush/seek.
+        // Use Media3's vetted per-SoC codec configuration with automatic software fallback.
+        // On Android Emulators (or when first-frame recovery requests software video decoding),
+        // prioritize Android's reliable software AVC/HEVC decoders over emulated goldfish codecs
+        // that frequently render solid black frames.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
+            .apply {
+                if (preferSoftwareVideoDecoder) {
+                    setMediaCodecSelector(buildSoftwarePreferredVideoSelector())
+                }
+            }
 
         val trackSelector = DefaultTrackSelector(context).apply {
-            parameters = buildUponParameters()
+            val paramsBuilder = buildUponParameters()
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
-                .setExceedRendererCapabilitiesIfNecessary(true)
-                .build()
+                // Never force-select a video track that exceeds device/emulator decoder capabilities
+                .setExceedRendererCapabilitiesIfNecessary(false)
+            if (preferSoftwareVideoDecoder) {
+                paramsBuilder.setMaxVideoSize(1280, 720)
+            }
+            parameters = paramsBuilder.build()
         }
 
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
@@ -626,9 +695,11 @@ object StreamPlayerEngine {
                 }
                 when (mimeType) {
                     MimeTypes.APPLICATION_M3U8 -> {
+                        // Disable chunkless preparation for JioTV Broadpeak HLS so ExoPlayer always
+                        // inspects the first TS segment to bind video + audio decoders accurately.
                         val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
                             .setDrmSessionManagerProvider(drmProvider)
-                            .setAllowChunklessPreparation(true)
+                            .setAllowChunklessPreparation(!item.isJioTvChannel)
                             .setLoadErrorHandlingPolicy(errorPolicy)
                             .createMediaSource(mediaItem)
                         setMediaSource(hlsSource)
@@ -651,6 +722,26 @@ object StreamPlayerEngine {
                 prepare()
             }
     }
+
+    @OptIn(UnstableApi::class)
+    private fun buildSoftwarePreferredVideoSelector(): MediaCodecSelector =
+        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val defaultCodecs = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (!mimeType.startsWith("video/", ignoreCase = true) || requiresSecureDecoder) {
+                defaultCodecs
+            } else {
+                val (software, hardware) = defaultCodecs.partition { codec ->
+                    codec.softwareOnly ||
+                        codec.name.startsWith("c2.android.", ignoreCase = true) ||
+                        codec.name.startsWith("OMX.google.", ignoreCase = true)
+                }
+                software + hardware
+            }
+        }
 
     @OptIn(UnstableApi::class)
     private fun prioritizeTsExtractor(extractors: Array<Extractor>): Array<Extractor> {
