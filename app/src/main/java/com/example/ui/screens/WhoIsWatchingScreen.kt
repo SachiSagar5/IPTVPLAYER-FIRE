@@ -151,18 +151,22 @@ fun WhoIsWatchingScreen(
             .navigationBarsPadding()
             .testTag("who_is_watching_screen")
     ) {
+        val visibleProfiles = remember(profiles) {
+            val duo = profiles.filter { it.id == "family" || it.id == "kids" }
+            if (duo.size == 2) duo else profiles.take(2)
+        }
         val screenWidth = maxWidth
         val screenHeight = maxHeight
         val isWide = screenWidth >= 600.dp
         val avatarSize = if (isWide) {
-            minOf(screenHeight * 0.18f, screenWidth * 0.105f).coerceIn(72.dp, 96.dp)
+            minOf(screenHeight * 0.22f, screenWidth * 0.14f).coerceIn(88.dp, 124.dp)
         } else {
-            (screenWidth * 0.24f).coerceIn(78.dp, 98.dp)
+            (screenWidth * 0.30f).coerceIn(92.dp, 120.dp)
         }
         val tileSpacing = if (isWide) {
-            (screenWidth * 0.024f).coerceIn(18.dp, 28.dp)
+            (screenWidth * 0.04f).coerceIn(28.dp, 48.dp)
         } else {
-            18.dp
+            28.dp
         }
         val horizontalPadding = if (isWide) (screenWidth * 0.045f).coerceIn(24.dp, 48.dp) else 20.dp
         val verticalPadding = if (isWide) 16.dp else 20.dp
@@ -229,16 +233,16 @@ fun WhoIsWatchingScreen(
 
             Spacer(modifier = Modifier.height(gridTopSpacer))
 
-            // Netflix Profile Tiles Grid / Row (compact circular avatars centered on screen)
+            // Netflix Profile Tiles Row (Family & Kids duo centered on screen)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(tileSpacing, Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 16.dp, Alignment.CenterVertically),
-                maxItemsInEachRow = if (isWide) 6 else 2,
+                maxItemsInEachRow = 2,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                profiles.forEachIndexed { index, profile ->
+                visibleProfiles.forEachIndexed { index, profile ->
                     val isDefaultFocusTarget = profile.id == activeProfileId ||
-                        (profiles.none { it.id == activeProfileId } && index == 0)
+                        (visibleProfiles.none { it.id == activeProfileId } && index == 0)
 
                     ProfileTileCard(
                         profile = profile,
@@ -262,15 +266,6 @@ fun WhoIsWatchingScreen(
                                 }
                             )
                             .testTag("profile_tile_${profile.id}")
-                    )
-                }
-
-                // Add Profile Tile (up to 6 profiles)
-                if (profiles.size < 6) {
-                    AddProfileTileCard(
-                        avatarSize = avatarSize,
-                        onClick = { showAddDialog = true },
-                        modifier = Modifier.testTag("profile_add_tile")
                     )
                 }
             }
@@ -344,7 +339,7 @@ fun WhoIsWatchingScreen(
             initialName = current.name,
             initialAvatarIndex = current.avatarIndex,
             initialIsKids = current.isKids,
-            canDelete = profiles.size > 1,
+            canDelete = profiles.size > 2,
             onDismiss = { editingProfile = null },
             onSave = { name, avatarIdx, isKids ->
                 onUpdateProfile(

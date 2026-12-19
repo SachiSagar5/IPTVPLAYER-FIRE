@@ -440,6 +440,7 @@ fun StreamFlixApp(
                                 onToggleHideUnavailable = viewModel::toggleHideUnavailableJioChannels,
                                 onStartAvailabilityCheck = { viewModel.startJioTvAvailabilityCheck(forceRestart = false) },
                                 onRecheckAvailability = { viewModel.startJioTvAvailabilityCheck(forceRestart = true) },
+                                onResolvePreviewStream = viewModel::resolveChannelForPreview,
                                 initialTab = requestedLiveTab,
                                 topOverlay = null,
                                 modifier = Modifier.fillMaxSize()

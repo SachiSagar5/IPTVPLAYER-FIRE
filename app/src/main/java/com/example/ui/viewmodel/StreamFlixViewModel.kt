@@ -842,6 +842,16 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    suspend fun resolveChannelForPreview(
+        item: MediaItemEntity,
+        forceRefresh: Boolean = false
+    ): Result<MediaItemEntity> {
+        if (item.isJioTvChannel && !uiState.value.jioTvSession.isLoggedIn) {
+            return Result.failure(IllegalStateException("Sign in with your Jio number to preview."))
+        }
+        return repository.resolveStreamItemForPlayback(item, forceRefresh = forceRefresh)
+    }
+
     private fun resolveAndLaunchExternal(item: MediaItemEntity, packageName: String?) {
         viewModelScope.launch {
             if (item.isJioTvChannel) {

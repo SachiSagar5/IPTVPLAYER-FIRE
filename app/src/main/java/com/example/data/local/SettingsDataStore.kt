@@ -43,8 +43,14 @@ class SettingsDataStore(private val context: Context) {
         val modeName = prefs[Keys.PLAYER_MODE] ?: PlayerMode.BUILT_IN.name
         val mode = runCatching { PlayerMode.valueOf(modeName) }.getOrDefault(PlayerMode.BUILT_IN)
         val profiles = parseProfiles(prefs[Keys.PROFILES_JSON])
-        val activeId = prefs[Keys.ACTIVE_PROFILE_ID] ?: profiles.first().id
-        val resolvedActive = profiles.firstOrNull { it.id == activeId } ?: profiles.first()
+        val storedActiveId = prefs[Keys.ACTIVE_PROFILE_ID]
+        val matchedActive = profiles.firstOrNull { it.id == storedActiveId }
+        val resolvedActive = matchedActive ?: profiles.first()
+        val resolvedProfileName = if (matchedActive != null) {
+            prefs[Keys.PROFILE_NAME]?.takeIf { it.isNotBlank() } ?: resolvedActive.name
+        } else {
+            resolvedActive.name
+        }
 
         AppSettings(
             parentalEnabled = prefs[Keys.PARENTAL_ENABLED] ?: false,
@@ -53,7 +59,7 @@ class SettingsDataStore(private val context: Context) {
             lockedGroups = prefs[Keys.LOCKED_GROUPS] ?: emptySet(),
             playerMode = mode,
             preferredExternalPackage = prefs[Keys.PREFERRED_EXTERNAL_PACKAGE] ?: "",
-            profileName = prefs[Keys.PROFILE_NAME] ?: resolvedActive.name,
+            profileName = resolvedProfileName,
             activeProfileId = resolvedActive.id,
             profiles = profiles,
             favoriteChannelKeys = prefs[Keys.FAVORITE_CHANNEL_KEYS] ?: emptySet(),
@@ -112,7 +118,7 @@ class SettingsDataStore(private val context: Context) {
     suspend fun deleteProfile(profileId: String) {
         context.settingsDataStore.edit { prefs ->
             val list = parseProfiles(prefs[Keys.PROFILES_JSON]).toMutableList()
-            if (list.size <= 1) return@edit
+            if (list.size <= 2) return@edit
             list.removeAll { it.id == profileId }
             prefs[Keys.PROFILES_JSON] = serializeProfiles(list)
             if (prefs[Keys.ACTIVE_PROFILE_ID] == profileId) {
@@ -174,10 +180,10 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setProfileName(name: String) {
-        val trimmed = name.trim().ifEmpty { "Main Profile" }
+        val trimmed = name.trim().ifEmpty { "Family" }
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PROFILE_NAME] = trimmed
-            val activeId = prefs[Keys.ACTIVE_PROFILE_ID] ?: "main"
+            val activeId = prefs[Keys.ACTIVE_PROFILE_ID] ?: "family"
             val updatedList = parseProfiles(prefs[Keys.PROFILES_JSON]).map {
                 if (it.id == activeId) it.copy(name = trimmed) else it
             }
@@ -216,7 +222,17 @@ class SettingsDataStore(private val context: Context) {
                     )
                 }
             }
-            if (parsed.isEmpty()) defaultUserProfiles() else parsed
+            val kept = parsed.filterNot { it.id == "main" || it.id == "cinema" }
+            when {
+                kept.size == 2 && kept.any { !it.isKids } && kept.any { it.isKids } -> kept
+                kept.isNotEmpty() -> {
+                    val hasFamily = kept.any { it.id == "family" }
+                    val hasKids = kept.any { it.id == "kids" }
+                    if (hasFamily && hasKids) kept.filter { it.id == "family" || it.id == "kids" }
+                    else defaultUserProfiles()
+                }
+                else -> defaultUserProfiles()
+            }
         }.getOrElse { defaultUserProfiles() }
     }
 

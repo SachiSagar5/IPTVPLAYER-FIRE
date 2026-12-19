@@ -185,9 +185,7 @@ data class UserProfile(
 )
 
 fun defaultUserProfiles(): List<UserProfile> = listOf(
-    UserProfile(id = "main", name = "Main Profile", avatarIndex = 0, isKids = false),
     UserProfile(id = "family", name = "Family", avatarIndex = 1, isKids = false),
-    UserProfile(id = "cinema", name = "Cinema", avatarIndex = 2, isKids = false),
     UserProfile(id = "kids", name = "Kids", avatarIndex = 3, isKids = true)
 )
 
@@ -199,8 +197,8 @@ data class AppSettings(
     val lockedGroups: Set<String> = emptySet(),
     val playerMode: PlayerMode = PlayerMode.BUILT_IN,
     val preferredExternalPackage: String = "",
-    val profileName: String = "Main Profile",
-    val activeProfileId: String = "main",
+    val profileName: String = "Family",
+    val activeProfileId: String = "family",
     val profiles: List<UserProfile> = defaultUserProfiles(),
     val favoriteChannelKeys: Set<String> = emptySet(),
     val hiddenCategories: Set<String> = emptySet(),

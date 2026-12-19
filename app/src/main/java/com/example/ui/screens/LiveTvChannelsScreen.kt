@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -65,6 +66,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.jiotv.JioTvAvailabilityHelper
 import com.example.data.jiotv.JioTvAvailabilityState
@@ -72,6 +76,8 @@ import com.example.data.jiotv.JioTvMetadata
 import com.example.data.model.CatalogPriority
 import com.example.data.model.MediaItemEntity
 import com.example.ui.components.BrowsePageSkeleton
+import com.example.ui.components.LIVE_PREVIEW_DWELL_MS
+import com.example.ui.components.LiveMiniPreviewState
 import com.example.ui.components.MacPortalProgressCard
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.components.VistaarCanvasBlack
@@ -91,7 +97,9 @@ import com.example.ui.components.VistaarSelectedSurface
 import com.example.ui.components.VistaarSubtleSurface
 import com.example.ui.components.VistaarTextMuted
 import com.example.ui.components.VistaarTextSecondary
+import com.example.ui.components.canAutoPlayLivePreview
 import com.example.ui.components.computeLiveProgramSlot
+import com.example.ui.components.formatMiniPreviewError
 import com.example.ui.theme.MatchGreen
 import com.example.ui.theme.PureWhite
 import com.example.ui.viewmodel.AppDestination
@@ -140,6 +148,9 @@ fun LiveTvChannelsScreen(
     onToggleHideUnavailable: () -> Unit = {},
     onStartAvailabilityCheck: () -> Unit = {},
     onRecheckAvailability: () -> Unit = {},
+    onResolvePreviewStream: suspend (MediaItemEntity, Boolean) -> Result<MediaItemEntity> = { item, _ ->
+        Result.success(item)
+    },
     modifier: Modifier = Modifier,
     initialTab: VistaarLiveTab = VistaarLiveTab.ALL,
     topOverlay: (@Composable () -> Unit)? = null
@@ -251,6 +262,90 @@ fun LiveTvChannelsScreen(
         if (idx >= 0) idx else 0
     }
     val previewChannel = filteredChannels.getOrNull(previewIndex)
+
+    // Release mini-player whenever the app backgrounds or a modal/full-screen player opens
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val hasActiveModalOrPlayer = uiState.activePlayerItem != null ||
+        uiState.isResolvingStream ||
+        uiState.externalChooserItem != null ||
+        uiState.pinPrompt != null ||
+        uiState.showJioTvLoginDialog ||
+        uiState.jioTvPlaybackError != null ||
+        showScheduleForChannel != null ||
+        uiState.showProfilePicker
+    val isPreviewChannelLocked = previewChannel != null && isItemLocked(previewChannel)
+    val canPlayMiniPreview = canAutoPlayLivePreview(
+        channel = previewChannel,
+        isCatalogLoaded = uiState.isCatalogLoaded,
+        isLifecycleResumed = isLifecycleResumed,
+        isChannelLocked = isPreviewChannelLocked,
+        hasActiveModalOrPlayer = hasActiveModalOrPlayer,
+        jioTvLoggedIn = uiState.jioTvSession.isLoggedIn
+    )
+
+    var miniPreviewState by remember { mutableStateOf<LiveMiniPreviewState>(LiveMiniPreviewState.Idle) }
+
+    LaunchedEffect(previewChannel?.id, canPlayMiniPreview) {
+        val target = previewChannel
+        if (target == null || !canPlayMiniPreview) {
+            miniPreviewState = LiveMiniPreviewState.Idle
+            return@LaunchedEffect
+        }
+        val current = miniPreviewState
+        if (current is LiveMiniPreviewState.Playing && current.channelId == target.id) {
+            return@LaunchedEffect
+        }
+
+        // Stop any previous channel immediately when the user moves to a new channel,
+        // wait 2 seconds for focus/selection to settle, then start mini video playback.
+        miniPreviewState = LiveMiniPreviewState.Dwelling(target.id)
+        delay(LIVE_PREVIEW_DWELL_MS)
+
+        miniPreviewState = LiveMiniPreviewState.Resolving(target.id)
+        onResolvePreviewStream(target, false).fold(
+            onSuccess = { playable ->
+                if (playable.streamUrl.isNotBlank()) {
+                    miniPreviewState = LiveMiniPreviewState.Playing(target.id, playable)
+                } else {
+                    miniPreviewState = LiveMiniPreviewState.Error(target.id, "Preview unavailable")
+                }
+            },
+            onFailure = { err ->
+                miniPreviewState = LiveMiniPreviewState.Error(
+                    target.id,
+                    formatMiniPreviewError(err.localizedMessage)
+                )
+            }
+        )
+    }
+
+    val launchWatchNow: (MediaItemEntity) -> Unit = { ch ->
+        miniPreviewState = LiveMiniPreviewState.Idle
+        onPlayClick(ch)
+    }
+    val launchExternalPlay: (MediaItemEntity) -> Unit = { ch ->
+        miniPreviewState = LiveMiniPreviewState.Idle
+        onExternalPlayClick(ch)
+    }
 
     if (!uiState.isCatalogLoaded) {
         Column(
@@ -523,7 +618,7 @@ fun LiveTvChannelsScreen(
                                     onFocused = { focusedChannelId = channel.id },
                                     onClick = {
                                         if (isSelected) {
-                                            onPlayClick(channel)
+                                            launchWatchNow(channel)
                                         } else {
                                             focusedChannelId = channel.id
                                         }
@@ -535,7 +630,7 @@ fun LiveTvChannelsScreen(
                     }
                 }
 
-                // RIGHT PANE: 16:9 Live Preview Card + Programme Details + Watch / Schedule Buttons
+                // RIGHT PANE: 16:9 Live Preview Mini Player + Programme Details + Watch / Schedule Buttons
                 Box(
                     modifier = Modifier
                         .weight(0.94f)
@@ -549,7 +644,14 @@ fun LiveTvChannelsScreen(
                             isLocked = isItemLocked(channel),
                             isFavorite = channel.favoriteChannelKey() in favoriteKeys,
                             isCompact = false,
-                            onWatchNow = { onPlayClick(channel) },
+                            miniPreviewState = miniPreviewState,
+                            onRefreshPreviewStream = { item -> onResolvePreviewStream(item, true) },
+                            onPreviewError = { chId, msg ->
+                                if (previewChannel.id == chId) {
+                                    miniPreviewState = LiveMiniPreviewState.Error(chId, msg)
+                                }
+                            },
+                            onWatchNow = { launchWatchNow(channel) },
                             onOpenSchedule = { showScheduleForChannel = channel },
                             onToggleFavorite = { onToggleFavoriteChannel(channel) },
                             modifier = Modifier
@@ -609,7 +711,14 @@ fun LiveTvChannelsScreen(
                                     isLocked = isItemLocked(previewChannel),
                                     isFavorite = previewChannel.favoriteChannelKey() in favoriteKeys,
                                     isCompact = true,
-                                    onWatchNow = { onPlayClick(previewChannel) },
+                                    miniPreviewState = miniPreviewState,
+                                    onRefreshPreviewStream = { item -> onResolvePreviewStream(item, true) },
+                                    onPreviewError = { chId, msg ->
+                                        if (previewChannel.id == chId) {
+                                            miniPreviewState = LiveMiniPreviewState.Error(chId, msg)
+                                        }
+                                    },
+                                    onWatchNow = { launchWatchNow(previewChannel) },
                                     onOpenSchedule = { showScheduleForChannel = previewChannel },
                                     onToggleFavorite = { onToggleFavoriteChannel(previewChannel) },
                                     modifier = Modifier.padding(bottom = 10.dp)
@@ -634,7 +743,7 @@ fun LiveTvChannelsScreen(
                                 onFocused = { focusedChannelId = channel.id },
                                 onClick = {
                                     if (isSelected) {
-                                        onPlayClick(channel)
+                                        launchWatchNow(channel)
                                     } else {
                                         focusedChannelId = channel.id
                                     }
@@ -653,8 +762,8 @@ fun LiveTvChannelsScreen(
             channel = schedChannel,
             nowMs = nowMs,
             isFavorite = schedChannel.favoriteChannelKey() in favoriteKeys,
-            onWatchNow = { onPlayClick(schedChannel) },
-            onExternalPlay = { onExternalPlayClick(schedChannel) },
+            onWatchNow = { launchWatchNow(schedChannel) },
+            onExternalPlay = { launchExternalPlay(schedChannel) },
             onToggleFavorite = { onToggleFavoriteChannel(schedChannel) },
             onDismiss = { showScheduleForChannel = null }
         )
@@ -1374,14 +1483,14 @@ private fun VistaarNumberedChannelRow(
         modifier = Modifier
             .fillMaxWidth()
             .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) onFocused()
+                val nowFocused = it.isFocused || it.hasFocus
+                focused = nowFocused
+                if (nowFocused) onFocused()
             }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .focusable()
             .testTag("vistaar_channel_row_${channel.id}")
     ) {
         Row(

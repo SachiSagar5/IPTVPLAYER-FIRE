@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -178,6 +179,9 @@ internal fun VistaarRightPreviewPane(
     isLocked: Boolean,
     isFavorite: Boolean,
     isCompact: Boolean,
+    miniPreviewState: LiveMiniPreviewState = LiveMiniPreviewState.Idle,
+    onRefreshPreviewStream: suspend (MediaItemEntity) -> Result<MediaItemEntity> = { Result.success(it) },
+    onPreviewError: (Long, String) -> Unit = { _, _ -> },
     onWatchNow: () -> Unit,
     onOpenSchedule: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -187,12 +191,22 @@ internal fun VistaarRightPreviewPane(
         computeLiveProgramSlot(channel, nowMs)
     }
     val channelBadgeNumber = channel.channelNumber.takeIf { it > 0 } ?: displayIndex
+    val activePlayingItem = (miniPreviewState as? LiveMiniPreviewState.Playing)
+        ?.takeIf { it.channelId == channel.id }
+        ?.playableItem
+    var isPreviewBuffering by remember(channel.id, activePlayingItem?.streamUrl) {
+        mutableStateOf(activePlayingItem != null)
+    }
+    var hasRenderedPreviewFrame by remember(channel.id, activePlayingItem?.streamUrl) {
+        mutableStateOf(false)
+    }
+    val isShowingVideoFrame = activePlayingItem != null && hasRenderedPreviewFrame
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 14.dp)
     ) {
-        // 16:9 Live Preview Card matching Vistaar screenshot
+        // 16:9 Live Preview Card matching Vistaar screenshot (plays live video after 2s dwell)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -213,24 +227,37 @@ internal fun VistaarRightPreviewPane(
                 )
                 .testTag("vistaar_live_preview_stage")
         ) {
-            // Subtle atmospheric broadcast backdrop
-            if (channel.logoUrl.isNotBlank()) {
-                SubcomposeAsyncImage(
-                    model = channel.logoUrl,
-                    contentDescription = channel.title,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxSize(0.48f)
-                )
-            } else {
-                Icon(
-                    imageVector = StreamFlixIcons.LiveTv,
-                    contentDescription = null,
-                    tint = VistaarTextMuted.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(56.dp)
+            // Subtle atmospheric broadcast backdrop (visible until first live video frame renders)
+            if (!isShowingVideoFrame) {
+                if (channel.logoUrl.isNotBlank()) {
+                    SubcomposeAsyncImage(
+                        model = channel.logoUrl,
+                        contentDescription = channel.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxSize(0.48f)
+                    )
+                } else {
+                    Icon(
+                        imageVector = StreamFlixIcons.LiveTv,
+                        contentDescription = null,
+                        tint = VistaarTextMuted.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(56.dp)
+                    )
+                }
+            }
+
+            if (activePlayingItem != null && !isLocked) {
+                VistaarMiniVideoPlayerSurface(
+                    item = activePlayingItem,
+                    onRefreshStream = onRefreshPreviewStream,
+                    onBufferingChanged = { isPreviewBuffering = it },
+                    onFirstFrameRendered = { hasRenderedPreviewFrame = true },
+                    onError = { msg -> onPreviewError(channel.id, msg) },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -240,9 +267,9 @@ internal fun VistaarRightPreviewPane(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.25f),
+                            0f to Color.Black.copy(alpha = if (isShowingVideoFrame) 0.16f else 0.25f),
                             0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.82f)
+                            1f to Color.Black.copy(alpha = if (isShowingVideoFrame) 0.65f else 0.82f)
                         )
                     )
             )
@@ -267,7 +294,7 @@ internal fun VistaarRightPreviewPane(
                 )
             }
 
-            // Top-right HD / Favourite / Lock indicators
+            // Top-right preview status, HD, and Favourite indicators
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -275,6 +302,71 @@ internal fun VistaarRightPreviewPane(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isResolvingHere =
+                    miniPreviewState is LiveMiniPreviewState.Resolving && miniPreviewState.channelId == channel.id
+                val errorHere = (miniPreviewState as? LiveMiniPreviewState.Error)
+                    ?.takeIf { it.channelId == channel.id }
+                    ?.message
+
+                when {
+                    isLocked -> {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color.Black.copy(alpha = 0.66f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                        ) {
+                            Text(
+                                text = "Locked",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = VistaarTextSecondary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    isResolvingHere || (activePlayingItem != null && !hasRenderedPreviewFrame && isPreviewBuffering) -> {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color.Black.copy(alpha = 0.66f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                            modifier = Modifier.testTag("vistaar_mini_preview_loading")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = PureWhite,
+                                    strokeWidth = 1.5.dp,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Text(
+                                    text = "Connecting…",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = PureWhite
+                                )
+                            }
+                        }
+                    }
+
+                    errorHere != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color.Black.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("vistaar_mini_preview_error")
+                        ) {
+                            Text(
+                                text = errorHere,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color(0xFFFFCC80),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (channel.ratingLabel.equals("HD", ignoreCase = true)) {
                     Surface(
                         shape = RoundedCornerShape(5.dp),

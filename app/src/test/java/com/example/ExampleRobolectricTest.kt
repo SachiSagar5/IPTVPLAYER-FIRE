@@ -12,9 +12,19 @@ import com.example.data.model.UserProfile
 import com.example.data.parser.M3uParser
 import com.example.data.parser.StarterCatalogM3u
 import com.example.data.stalker.StalkerPortalClient
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import com.example.data.model.MediaItemEntity
+import com.example.ui.screens.LiveTvChannelsScreen
+import com.example.ui.screens.VistaarLiveTab
+import com.example.ui.theme.StreamFlixTheme
+import com.example.ui.viewmodel.AppDestination
+import com.example.ui.viewmodel.StreamFlixUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,6 +33,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
 
     @Test
     fun `read app name string from context`() {
@@ -127,5 +140,339 @@ class ExampleRobolectricTest {
         )
         assertEquals(setOf("42:udaya tv hd"), remapped)
         assertTrue(StreamFlixBackupManager.parseBackup("not a backup").isFailure)
+    }
+
+    @Test
+    fun `stalker portal client handles raw mac cookie, redirects, profile negotiation, and channel fallbacks`() {
+        val expectedMac = "00:1A:79:F5:8F:95"
+        val expectedSn = "99EB2A8128098"
+        val expectedDevId = "01F71B517FE629CE5FB7158273354EDF361793DC5BB6C481C4957C3356040ABA"
+        val expectedToken = "MAX4K_TOK_7788"
+
+        val serverSocket = java.net.ServerSocket(0)
+        val port = serverSocket.localPort
+        val observedHandshakes = java.util.concurrent.atomic.AtomicInteger(0)
+        val serverErrors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val client = try {
+                    serverSocket.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                try {
+                    client.use { socket ->
+                        socket.soTimeout = 3000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                        val requestLine = reader.readLine() ?: return@use
+                        val headers = linkedMapOf<String, String>()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            val idx = line.indexOf(':')
+                            if (idx > 0) {
+                                headers[line.substring(0, idx).trim().lowercase()] =
+                                    line.substring(idx + 1).trim()
+                            }
+                        }
+
+                        val pathAndQuery = requestLine.split(' ').getOrNull(1).orEmpty()
+                        val cookie = headers["cookie"].orEmpty()
+                        val auth = headers["authorization"].orEmpty()
+
+                        if (!cookie.contains("mac=$expectedMac")) {
+                            serverErrors.add("Missing raw MAC cookie on $pathAndQuery: cookie='$cookie'")
+                        }
+
+                        fun sendResponse(status: String, extraHeaders: List<String>, body: String) {
+                            val bodyBytes = body.toByteArray(Charsets.UTF_8)
+                            val out = socket.getOutputStream()
+                            val headerBlock = buildString {
+                                append("HTTP/1.1 ").append(status).append("\r\n")
+                                append("Content-Type: application/json; charset=utf-8\r\n")
+                                append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+                                extraHeaders.forEach { append(it).append("\r\n") }
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(headerBlock.toByteArray(Charsets.UTF_8))
+                            out.write(bodyBytes)
+                            out.flush()
+                        }
+
+                        when {
+                            pathAndQuery.startsWith("/stalker_portal/server/load.php") -> {
+                                sendResponse(
+                                    "302 Found",
+                                    listOf(
+                                        "Location: http://127.0.0.1:$port/portal2/server/load.php?type=stb&action=handshake&token=&prehash=0&JsHttpRequest=1-xml",
+                                        "Set-Cookie: mac=deleted",
+                                        "Set-Cookie: PHPSESSID=sess9988"
+                                    ),
+                                    ""
+                                )
+                            }
+
+                            pathAndQuery.startsWith("/portal2/server/load.php") &&
+                                pathAndQuery.contains("action=handshake") -> {
+                                observedHandshakes.incrementAndGet()
+                                sendResponse(
+                                    "200 OK",
+                                    listOf("Set-Cookie: PHPSESSID=sess9988"),
+                                    """{"js":{"token":"$expectedToken","random":"rnd123"}}"""
+                                )
+                            }
+
+                            pathAndQuery.startsWith("/portal2/server/load.php") &&
+                                pathAndQuery.contains("action=get_profile") -> {
+                                if (auth != "Bearer $expectedToken") {
+                                    serverErrors.add("Missing/wrong Authorization on get_profile: '$auth'")
+                                }
+                                if (!pathAndQuery.contains("sn=$expectedSn") ||
+                                    !pathAndQuery.contains("device_id=$expectedDevId") ||
+                                    !pathAndQuery.contains("device_id2=$expectedDevId")
+                                ) {
+                                    serverErrors.add("Missing SN/DeviceIDs on get_profile: $pathAndQuery")
+                                }
+                                sendResponse(
+                                    "200 OK",
+                                    emptyList(),
+                                    """{"js":{"status":1,"mac":"$expectedMac","fname":"Max4K User"}}"""
+                                )
+                            }
+
+                            pathAndQuery.startsWith("/portal2/server/load.php") &&
+                                pathAndQuery.contains("action=get_genres") -> {
+                                if (auth != "Bearer $expectedToken") {
+                                    serverErrors.add("Missing Authorization on get_genres: '$auth'")
+                                }
+                                val body = if (pathAndQuery.contains("type=itv")) {
+                                    """{"js":[{"id":"10","title":"Sports HD"}]}"""
+                                } else {
+                                    """{"js":[]}"""
+                                }
+                                sendResponse("200 OK", emptyList(), body)
+                            }
+
+                            pathAndQuery.startsWith("/portal2/server/load.php") &&
+                                pathAndQuery.contains("action=get_all_channels") -> {
+                                sendResponse("200 OK", emptyList(), """{"js":{"data":[]}}""")
+                            }
+
+                            pathAndQuery.startsWith("/portal2/server/load.php") &&
+                                pathAndQuery.contains("action=get_ordered_list") &&
+                                pathAndQuery.contains("type=itv") -> {
+                                val body = if (pathAndQuery.contains("genre=10")) {
+                                    """{"js":{"data":[{"id":"501","name":"Max4K Sports 1","number":"1","tv_genre_id":"10","cmds":[{"url":"http://cdn.max4k.test/live/501.m3u8"}]}]}}"""
+                                } else {
+                                    """{"js":{"data":[]}}"""
+                                }
+                                sendResponse("200 OK", emptyList(), body)
+                            }
+
+                            else -> sendResponse("200 OK", emptyList(), """{"js":{"data":[]}}""")
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val client = StalkerPortalClient()
+            val creds = com.example.data.stalker.StalkerCredentials(
+                portalUrl = "http://127.0.0.1:$port/stalker_portal/c/",
+                macAddress = expectedMac,
+                serialNumber = expectedSn,
+                deviceId1 = expectedDevId,
+                deviceId2 = expectedDevId
+            )
+
+            val result = client.syncCatalog(creds, playlistId = 7L)
+            assertEquals("http://127.0.0.1:$port/portal2/server/load.php", result.endpointUrl)
+            assertFalse(result.usedAutoDerivedIdentity)
+            assertEquals(1, observedHandshakes.get())
+            assertEquals(1, result.liveCount)
+            assertEquals("Max4K Sports 1", result.items.first().title)
+            assertEquals("Sports HD", result.items.first().groupTitle)
+            assertEquals("http://cdn.max4k.test/live/501.m3u8", result.items.first().streamUrl)
+            assertTrue("Unexpected server errors: $serverErrors", serverErrors.isEmpty())
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    @Test
+    fun `stalker portal client supports token-free reseller portals`() {
+        val serverSocket = java.net.ServerSocket(0)
+        val port = serverSocket.localPort
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val client = try {
+                    serverSocket.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                try {
+                    client.use { socket ->
+                        socket.soTimeout = 3000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                        val requestLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                        val body = when {
+                            path.contains("action=handshake") -> """{"js":{"token":""}}"""
+                            path.contains("action=get_profile") -> """{"js":{"id":"42","mac":"00:1A:79:F5:8F:95"}}"""
+                            path.contains("action=get_genres") && path.contains("type=itv") -> """{"js":[{"id":"1","title":"General"}]}"""
+                            path.contains("action=get_all_channels") ->
+                                """{"js":{"data":[{"id":"77","name":"Reseller News HD","number":"7","tv_genre_id":"1","cmd":"http://cdn.test/77.ts"}]}}"""
+                            else -> """{"js":{"data":[]}}"""
+                        }
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val out = socket.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.write(bytes)
+                        out.flush()
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val client = StalkerPortalClient()
+            val creds = com.example.data.stalker.StalkerCredentials(
+                portalUrl = "http://127.0.0.1:$port/stalker_portal/c/",
+                macAddress = "00:1A:79:F5:8F:95"
+            )
+            val result = client.syncCatalog(creds, playlistId = 8L)
+            assertEquals(1, result.liveCount)
+            assertEquals("Reseller News HD", result.items.first().title)
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    @Test
+    fun `live tv mini player starts playing only after 2 seconds when user moves to a channel`() {
+        val ch1 = MediaItemEntity(
+            id = 101L,
+            playlistId = 1L,
+            title = "Channel One",
+            groupTitle = "News",
+            channelNumber = 1,
+            streamUrl = "http://cdn.test/ch1.m3u8",
+            contentType = ContentType.LIVE_TV
+        )
+        val ch2 = MediaItemEntity(
+            id = 102L,
+            playlistId = 1L,
+            title = "Channel Two",
+            groupTitle = "News",
+            channelNumber = 2,
+            streamUrl = "http://cdn.test/ch2.m3u8",
+            contentType = ContentType.LIVE_TV
+        )
+        val ch3 = MediaItemEntity(
+            id = 103L,
+            playlistId = 1L,
+            title = "Channel Three",
+            groupTitle = "News",
+            channelNumber = 3,
+            streamUrl = "http://cdn.test/ch3.m3u8",
+            contentType = ContentType.LIVE_TV
+        )
+
+        val resolvedChannelIds = mutableListOf<Long>()
+        val uiState = StreamFlixUiState(
+            currentDestination = AppDestination.LIVE_TV,
+            isCatalogLoaded = true,
+            showProfilePicker = false,
+            liveItems = listOf(ch1, ch2, ch3)
+        )
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            StreamFlixTheme {
+                LiveTvChannelsScreen(
+                    uiState = uiState,
+                    isWideScreen = true,
+                    isItemLocked = { false },
+                    onPlayClick = {},
+                    onExternalPlayClick = {},
+                    onToggleFavoriteChannel = {},
+                    onOpenJioTvLogin = {},
+                    onSyncJioTv = {},
+                    onOpenCategoryManager = {},
+                    onOpenPlaylists = {},
+                    initialTab = VistaarLiveTab.ALL,
+                    onResolvePreviewStream = { item, _ ->
+                        resolvedChannelIds.add(item.id)
+                        Result.failure(IllegalStateException("offline"))
+                    }
+                )
+            }
+        }
+
+        // Before 2s passes, user moves rapidly to ch2 then settles on ch3
+        composeRule.mainClock.advanceTimeBy(800L)
+        assertTrue(resolvedChannelIds.isEmpty())
+
+        composeRule.onNodeWithTag("vistaar_channel_row_102").performClick()
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        assertTrue("Rapid move past ch2 should not trigger ch1 or ch2", resolvedChannelIds.isEmpty())
+
+        composeRule.onNodeWithTag("vistaar_channel_row_103").performClick()
+        composeRule.mainClock.advanceTimeBy(1_900L)
+        assertTrue("Must still wait full 2 seconds on ch3", resolvedChannelIds.isEmpty())
+
+        // Crossing 2,000ms on ch3 triggers mini-player stream resolution once for ch3
+        composeRule.mainClock.advanceTimeBy(200L)
+        composeRule.waitForIdle()
+        assertEquals(listOf(103L), resolvedChannelIds)
+    }
+
+    @Test
+    fun `who is watching screen shows only family and kids profiles`() {
+        val defaults = com.example.data.model.defaultUserProfiles()
+        assertEquals(listOf("family", "kids"), defaults.map { it.id })
+        assertEquals(listOf("Family", "Kids"), defaults.map { it.name })
+        assertEquals("family", AppSettings().activeProfileId)
+        assertEquals("Family", AppSettings().profileName)
+
+        composeRule.setContent {
+            StreamFlixTheme {
+                com.example.ui.screens.WhoIsWatchingScreen(
+                    profiles = defaults,
+                    activeProfileId = "family",
+                    hasParentalPin = false,
+                    onSelectProfile = {},
+                    onAddProfile = { _, _, _ -> },
+                    onUpdateProfile = {},
+                    onDeleteProfile = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("profile_tile_family").assertExists()
+        composeRule.onNodeWithTag("profile_tile_kids").assertExists()
+        composeRule.onNodeWithTag("profile_tile_main").assertDoesNotExist()
+        composeRule.onNodeWithTag("profile_tile_cinema").assertDoesNotExist()
+        composeRule.onNodeWithTag("profile_add_tile").assertDoesNotExist()
     }
 }

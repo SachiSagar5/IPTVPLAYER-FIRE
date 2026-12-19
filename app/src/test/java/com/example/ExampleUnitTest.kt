@@ -1468,7 +1468,120 @@ class ExampleUnitTest {
         )
         assertEquals("173", nextWorking?.stalkerMovieId)
     }
+
+    @Test
+    fun credentialAutoDetector_parsesHyphenLabeledMax4kStalkerBlock() {
+        val rawBlock = """
+            http://tv.max4k.us/stalker_portal/c/
+            mac- 00:1A:79:F5:8F:95
+            sn- 99EB2A8128098
+            device id 1- 01F71B517FE629CE5FB7158273354EDF361793DC5BB6C481C4957C3356040ABA
+            device id 2- 01F71B517FE629CE5FB7158273354EDF361793DC5BB6C481C4957C3356040ABA
+        """.trimIndent()
+
+        val detected = CredentialAutoDetector.detect(rawBlock)
+        assertTrue(detected is DetectedCredentials.StalkerPortal)
+        val portal = detected as DetectedCredentials.StalkerPortal
+        assertEquals("http://tv.max4k.us/stalker_portal/c/", portal.portalUrl)
+        assertEquals("00:1A:79:F5:8F:95", portal.macAddress)
+        assertEquals("99EB2A8128098", portal.serialNumber)
+        assertEquals("01F71B517FE629CE5FB7158273354EDF361793DC5BB6C481C4957C3356040ABA", portal.deviceId1)
+        assertEquals("01F71B517FE629CE5FB7158273354EDF361793DC5BB6C481C4957C3356040ABA", portal.deviceId2)
+    }
+
+    @Test
+    fun liveMiniPreview_enforces2SecondDwellAndEligibilityGuards() {
+        assertEquals(2_000L, com.example.ui.components.LIVE_PREVIEW_DWELL_MS)
+
+        val iptvChannel = MediaItemEntity(
+            id = 10L,
+            playlistId = 1L,
+            title = "News 24",
+            streamUrl = "http://cdn.test/news24.m3u8",
+            contentType = ContentType.LIVE_TV
+        )
+        val jioChannel = MediaItemEntity(
+            id = 20L,
+            playlistId = -200L,
+            title = "Aaj Tak",
+            streamUrl = "jiotv://173",
+            contentType = ContentType.LIVE_TV,
+            stalkerType = "jiotv",
+            stalkerMovieId = "173"
+        )
+
+        assertTrue(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = iptvChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = true,
+                isChannelLocked = false,
+                hasActiveModalOrPlayer = false,
+                jioTvLoggedIn = false
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = iptvChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = true,
+                isChannelLocked = true,
+                hasActiveModalOrPlayer = false,
+                jioTvLoggedIn = true
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = iptvChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = false,
+                isChannelLocked = false,
+                hasActiveModalOrPlayer = false,
+                jioTvLoggedIn = true
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = iptvChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = true,
+                isChannelLocked = false,
+                hasActiveModalOrPlayer = true,
+                jioTvLoggedIn = true
+            )
+        )
+        assertFalse(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = jioChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = true,
+                isChannelLocked = false,
+                hasActiveModalOrPlayer = false,
+                jioTvLoggedIn = false
+            )
+        )
+        assertTrue(
+            com.example.ui.components.canAutoPlayLivePreview(
+                channel = jioChannel,
+                isCatalogLoaded = true,
+                isLifecycleResumed = true,
+                isChannelLocked = false,
+                hasActiveModalOrPlayer = false,
+                jioTvLoggedIn = true
+            )
+        )
+
+        assertEquals(
+            "Preview blocked (India IP needed)",
+            com.example.ui.components.formatMiniPreviewError("HTTP 451 geo-restricted")
+        )
+        assertEquals(
+            "Channel offline",
+            com.example.ui.components.formatMiniPreviewError("HTTP 404 not found")
+        )
+    }
 }
+
 
 
 
