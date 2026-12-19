@@ -670,4 +670,68 @@ class ExampleRobolectricTest {
         assertEquals(null, selectedCat)
         assertTrue(manageClicked)
     }
+
+    @Test
+    fun `home section uses cinema hero stage and keeps jio tv login banner intact`() {
+        val movie = MediaItemEntity(
+            id = 601L,
+            playlistId = 1L,
+            title = "EN - Interstellar 4K HDR",
+            groupTitle = "4K Movies",
+            year = "2014",
+            streamUrl = "http://cdn.test/interstellar.mkv",
+            contentType = ContentType.MOVIE
+        )
+        val liveCh = MediaItemEntity(
+            id = 602L,
+            playlistId = 1L,
+            title = "Aaj Tak HD",
+            groupTitle = "News",
+            streamUrl = "http://cdn.test/aajtak.m3u8",
+            contentType = ContentType.LIVE_TV,
+            ratingLabel = "HD"
+        )
+        var jioLoginClicked = false
+
+        val uiState = StreamFlixUiState(
+            currentDestination = AppDestination.HOME,
+            isCatalogLoaded = true,
+            showProfilePicker = false,
+            allItems = listOf(movie, liveCh),
+            movieItems = listOf(movie),
+            liveItems = listOf(liveCh)
+        )
+
+        composeRule.setContent {
+            StreamFlixTheme {
+                com.example.ui.screens.BrowseScreen(
+                    uiState = uiState,
+                    isWideScreen = true,
+                    isItemLocked = { false },
+                    isSeriesLocked = { false },
+                    onCardFocused = {},
+                    onSelectCategory = {},
+                    onMediaClick = {},
+                    onInfoClick = {},
+                    onSeriesClick = {},
+                    onPlayClick = {},
+                    onExternalPlayClick = {},
+                    onToggleWatchlist = {},
+                    onToggleFavoriteChannel = {},
+                    onOpenCategoryManager = {},
+                    onOpenPlaylists = {},
+                    onToggleUnlockSession = {},
+                    onOpenJioTvLogin = { jioLoginClicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("cinema_hero_stage").assertExists()
+        composeRule.onNodeWithTag("cinema_hero_title").assertExists()
+        composeRule.onNodeWithTag("dashboard_jiotv_banner").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("dashboard_jiotv_signin_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(jioLoginClicked)
+    }
 }

@@ -168,13 +168,14 @@ fun BrowseScreen(
         if (cat.isNullOrBlank()) visibleSeriesGroups else visibleSeriesGroups.filter { it.groupTitle == cat }
     }
 
-    val isCinemaTab = destination == AppDestination.MOVIES || destination == AppDestination.SERIES
+    val isCinemaTab = destination == AppDestination.HOME ||
+        destination == AppDestination.MOVIES ||
+        destination == AppDestination.SERIES
 
     val heroHeight = remember(isWideScreen, screenHeight, destination) {
         if (isWideScreen) {
             when (destination) {
-                AppDestination.MOVIES, AppDestination.SERIES -> (screenHeight * 0.56f).coerceIn(330.dp, 420.dp)
-                AppDestination.HOME -> (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
+                AppDestination.HOME, AppDestination.MOVIES, AppDestination.SERIES -> (screenHeight * 0.56f).coerceIn(330.dp, 420.dp)
                 else -> (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
             }
         } else {
@@ -542,6 +543,7 @@ fun BrowseScreen(
                         channels = quickLiveChannels,
                         favoriteChannelKeys = favoriteChannelKeys,
                         isItemLocked = isItemLocked,
+                        cardWidth = landscapeCardWidth,
                         onChannelClick = { onPlayClick(it) },
                         onChannelFocused = { onCardFocused(it) },
                         onToggleFavorite = onToggleFavoriteChannel,
@@ -571,26 +573,34 @@ fun BrowseScreen(
             uiState.selectedCategoryFilter == null
         ) {
             item(key = "favorite_live_channels_lane", contentType = "swimlane") {
+                val favRowState = rememberLazyListState()
                 Column {
                     NetflixSwimlaneHeader(
-                        title = "★ Favorite Channels",
+                        title = "Favorite Channels",
                         badge = "${uiState.favoriteLiveChannels.size} STARRED"
                     )
                     LazyRow(
+                        state = favRowState,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(uiState.favoriteLiveChannels, key = { "fav_ch_${it.id}" }, contentType = { "widescreen_card" }) { channel ->
+                        itemsIndexed(
+                            items = uiState.favoriteLiveChannels,
+                            key = { _, it -> "fav_ch_${it.id}" },
+                            contentType = { _, _ -> "widescreen_card" }
+                        ) { index, channel ->
                             val cardKey = "fav_ch_${channel.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             MediaPosterCard(
                                 item = channel,
                                 isLocked = isItemLocked(channel),
                                 isWidescreen = true,
+                                cardWidth = landscapeCardWidth,
                                 isFavorite = true,
                                 onToggleFavorite = { onToggleFavoriteChannel(channel) },
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
+                                    scrollCardIntoView(rowScrollScope, favRowState, index)
                                     onCardFocused(channel)
                                 },
                                 onClick = {
@@ -734,23 +744,30 @@ fun BrowseScreen(
         ) {
             val featuredMovies = uiState.movieItems.take(24)
             item(key = "home_featured_movies", contentType = "swimlane") {
+                val featMoviesRowState = rememberLazyListState()
                 Column {
                     NetflixSwimlaneHeader(
                         title = "Movies For You",
                         badge = "${uiState.movieItems.size} FILMS"
                     )
                     LazyRow(
+                        state = featMoviesRowState,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(featuredMovies, key = { "home_feat_movie_${it.id}" }, contentType = { "poster_card" }) { movie ->
+                        itemsIndexed(
+                            items = featuredMovies,
+                            key = { _, it -> "home_feat_movie_${it.id}" },
+                            contentType = { _, it -> if (CinemaDisplayHelper.is24x7Channel(it)) "widescreen_card" else "poster_card" }
+                        ) { index, movie ->
                             val cardKey = "home_feat_movie_${movie.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
+                            val useLandscape = CinemaDisplayHelper.is24x7Channel(movie)
                             MediaPosterCard(
                                 item = movie,
                                 isLocked = isItemLocked(movie),
-                                isWidescreen = CinemaDisplayHelper.is24x7Channel(movie),
-                                cardWidth = if (CinemaDisplayHelper.is24x7Channel(movie)) landscapeCardWidth else posterCardWidth,
+                                isWidescreen = useLandscape,
+                                cardWidth = if (useLandscape) landscapeCardWidth else posterCardWidth,
                                 showProgress = movie.hasResumePosition,
                                 subtitleOverride = if (movie.hasResumePosition) {
                                     "Resume ${movie.formattedResumeTime()}"
@@ -759,6 +776,7 @@ fun BrowseScreen(
                                 },
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
+                                    scrollCardIntoView(rowScrollScope, featMoviesRowState, index)
                                     onCardFocused(movie)
                                 },
                                 onClick = {
@@ -780,16 +798,22 @@ fun BrowseScreen(
         ) {
             val featuredSeries = uiState.seriesGroups.take(24)
             item(key = "home_featured_series", contentType = "swimlane") {
+                val featSeriesRowState = rememberLazyListState()
                 Column {
                     NetflixSwimlaneHeader(
                         title = "Series & Shows",
                         badge = "${uiState.seriesGroups.size} SERIES"
                     )
                     LazyRow(
+                        state = featSeriesRowState,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(featuredSeries, key = { "home_feat_series_${it.seriesName}" }, contentType = { "poster_card" }) { series ->
+                        itemsIndexed(
+                            items = featuredSeries,
+                            key = { _, it -> "home_feat_series_${it.seriesName}" },
+                            contentType = { _, _ -> "poster_card" }
+                        ) { index, series ->
                             val cardKey = "home_feat_series_${series.seriesName}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             val seasonCount = series.seasons.size
@@ -810,6 +834,7 @@ fun BrowseScreen(
                                 subtitleOverride = subtitle,
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
+                                    scrollCardIntoView(rowScrollScope, featSeriesRowState, index)
                                     onCardFocused(primaryEp)
                                 },
                                 onClick = {
@@ -829,26 +854,36 @@ fun BrowseScreen(
             val liveEntries = if (destination == AppDestination.HOME) homeLiveGroups else groupedLive
             liveEntries.forEach { (groupName, channels) ->
                 item(key = "live_group_$groupName", contentType = "swimlane") {
+                    val cleanedGroupTitle = remember(groupName) { CinemaDisplayHelper.cleanCategoryLabel(groupName) }
+                    val rowState = rememberLazyListState()
                     Column {
                         NetflixSwimlaneHeader(
-                            title = if (destination == AppDestination.HOME) "Live · $groupName" else groupName,
+                            title = if (destination == AppDestination.HOME) "Live · $cleanedGroupTitle" else cleanedGroupTitle,
                             badge = "${channels.size} CH"
                         )
                         LazyRow(
+                            state = rowState,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(channels, key = { "live_${groupName}_${it.id}" }, contentType = { "widescreen_card" }) { channel ->
+                            itemsIndexed(
+                                items = channels,
+                                key = { _, it -> "live_${groupName}_${it.id}" },
+                                contentType = { _, _ -> "widescreen_card" }
+                            ) { index, channel ->
                                 val cardKey = "live_${groupName}_${channel.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 MediaPosterCard(
                                     item = channel,
                                     isLocked = isItemLocked(channel),
                                     isWidescreen = true,
+                                    cardWidth = landscapeCardWidth,
+                                    rowGroupTitle = groupName,
                                     isFavorite = channel.favoriteChannelKey() in favoriteChannelKeys,
                                     onToggleFavorite = { onToggleFavoriteChannel(channel) },
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
+                                        scrollCardIntoView(rowScrollScope, rowState, index)
                                         onCardFocused(channel)
                                     },
                                     onClick = {

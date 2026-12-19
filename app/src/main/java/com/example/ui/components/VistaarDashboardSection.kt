@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,35 +38,36 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import androidx.compose.ui.zIndex
 import com.example.data.jiotv.JioTvSession
 import com.example.data.model.MediaItemEntity
 import com.example.ui.screens.VistaarLiveTab
-import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CrimsonBright
 import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.HighCardSurface
+import com.example.ui.theme.InactivePillGlass
 import com.example.ui.theme.LivePulseRed
 import com.example.ui.theme.MatchGreen
 import com.example.ui.theme.MutedText
@@ -72,8 +75,8 @@ import com.example.ui.theme.NetflixCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
-import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.AppDestination
+import kotlinx.coroutines.launch
 
 private val DashboardJioBlue = Color(0xFF0A66FF)
 private val DashboardJioCyan = Color(0xFF28B5F6)
@@ -206,7 +209,7 @@ fun VistaarDashboardHubSection(
 private fun VistaarHubPillCard(hub: VistaarQuickHubItem) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+        targetValue = if (focused) 1.05f else 1f,
         animationSpec = spring(stiffness = 500f, dampingRatio = 0.78f),
         label = "vistaar_hub_scale"
     )
@@ -214,13 +217,18 @@ private fun VistaarHubPillCard(hub: VistaarQuickHubItem) {
     Surface(
         onClick = hub.onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (focused) HighCardSurface else GlassSurface,
+        color = if (focused) HighCardSurface else ElevatedCardSurface,
         border = BorderStroke(
-            width = if (focused) 1.6.dp else 1.dp,
-            color = if (focused) hub.accent else GlassBorder
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) PureWhite else GlassBorder
         ),
+        shadowElevation = if (focused) 12.dp else 2.dp,
         modifier = Modifier
-            .scale(scale)
+            .zIndex(if (focused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .testTag("dashboard_hub_${hub.id}")
@@ -283,7 +291,7 @@ private fun VistaarJioTvDashboardBanner(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = GlassSurface,
+        color = ElevatedCardSurface,
         border = BorderStroke(
             1.dp,
             if (jioSession.isLoggedIn) DashboardJioCyan.copy(alpha = 0.45f) else DashboardJioBlue.copy(alpha = 0.55f)
@@ -385,7 +393,7 @@ private fun VistaarJioTvDashboardBanner(
                         border = BorderStroke(1.dp, GlassBorder),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .height(40.dp)
+                            .height(48.dp)
                             .testTag("dashboard_jiotv_refresh_button")
                     ) {
                         Icon(
@@ -404,7 +412,7 @@ private fun VistaarJioTvDashboardBanner(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .height(40.dp)
+                            .height(48.dp)
                             .testTag("dashboard_jiotv_guide_button")
                     ) {
                         Text("Open Guide", style = MaterialTheme.typography.labelMedium)
@@ -420,7 +428,7 @@ private fun VistaarJioTvDashboardBanner(
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier
-                        .height(42.dp)
+                        .height(48.dp)
                         .testTag("dashboard_jiotv_signin_button")
                 ) {
                     Text("Sign In", style = MaterialTheme.typography.labelLarge)
@@ -444,9 +452,12 @@ fun VistaarDashboardLiveRail(
     onChannelFocused: (MediaItemEntity) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onOpenFullGuide: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardWidth: Dp = 248.dp
 ) {
     if (channels.isEmpty()) return
+    val rowState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -488,30 +499,48 @@ fun VistaarDashboardLiveRail(
             Surface(
                 onClick = onOpenFullGuide,
                 shape = RoundedCornerShape(999.dp),
-                color = ElevatedCardSurface,
+                color = InactivePillGlass,
                 border = BorderStroke(1.dp, GlassBorder),
-                modifier = Modifier.testTag("dashboard_open_live_guide_button")
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("dashboard_open_live_guide_button")
             ) {
-                Text(
-                    text = "All Channels →",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = PureWhite,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "All Channels →",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = PureWhite
+                    )
+                }
             }
         }
 
         LazyRow(
+            state = rowState,
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            items(channels.take(24), key = { "vistaar_home_live_${it.id}" }) { channel ->
+            itemsIndexed(channels.take(24), key = { _, it -> "vistaar_home_live_${it.id}" }) { index, channel ->
                 VistaarDashboardChannelCard(
                     channel = channel,
                     isFavorite = channel.favoriteChannelKey() in favoriteChannelKeys,
                     isLocked = isItemLocked(channel),
+                    cardWidth = cardWidth,
                     onClick = { onChannelClick(channel) },
-                    onFocused = { onChannelFocused(channel) },
+                    onFocused = {
+                        val visible = rowState.layoutInfo.visibleItemsInfo
+                        val info = visible.firstOrNull { it.index == index }
+                        val isClipped = info == null ||
+                            info.offset < rowState.layoutInfo.viewportStartOffset ||
+                            (info.offset + info.size) > rowState.layoutInfo.viewportEndOffset
+                        if (isClipped) {
+                            scope.launch { runCatching { rowState.animateScrollToItem(index) } }
+                        }
+                        onChannelFocused(channel)
+                    },
                     onToggleFavorite = { onToggleFavorite(channel) }
                 )
             }
@@ -524,36 +553,41 @@ private fun VistaarDashboardChannelCard(
     channel: MediaItemEntity,
     isFavorite: Boolean,
     isLocked: Boolean,
+    cardWidth: Dp,
     onClick: () -> Unit,
     onFocused: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1f,
+        targetValue = if (focused) 1.06f else 1f,
         animationSpec = spring(stiffness = 480f, dampingRatio = 0.78f),
         label = "vistaar_dash_ch_scale"
     )
-    val isHd = channel.ratingLabel.equals("HD", ignoreCase = true) ||
-        channel.title.contains(" HD", ignoreCase = true) ||
-        channel.title.endsWith("HD")
+    val cleanedTitle = remember(channel.title) { CinemaDisplayHelper.sanitizeMediaDisplayTitle(channel.title) }
+    val cleanedGroup = remember(channel.groupTitle) { CinemaDisplayHelper.cleanCategoryLabel(channel.groupTitle) }
+    val qualityBadge = remember(channel) { CinemaDisplayHelper.extractQualityBadge(channel) }
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (focused) HighCardSurface else CharcoalSurface,
+        shape = RoundedCornerShape(12.dp),
+        color = if (focused) HighCardSurface else ElevatedCardSurface,
         border = BorderStroke(
             width = if (focused) 2.dp else 1.dp,
             color = when {
                 focused && channel.isJioTvChannel -> DashboardJioCyan
-                focused -> NetflixCrimson
+                focused -> PureWhite
                 else -> GlassBorder
             }
         ),
-        shadowElevation = if (focused) 14.dp else 4.dp,
+        shadowElevation = if (focused) 16.dp else 4.dp,
         modifier = Modifier
-            .width(210.dp)
-            .scale(scale)
+            .width(cardWidth)
+            .zIndex(if (focused) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -566,39 +600,35 @@ private fun VistaarDashboardChannelCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                if (channel.isJioTvChannel) DashboardJioBlue.copy(alpha = 0.20f) else ElevatedCardSurface,
-                                ObsidianBlack
+                    .background(ObsidianBlack)
+            ) {
+                CinemaPosterImage(
+                    url = channel.logoUrl,
+                    title = cleanedTitle.displayTitle,
+                    seedKey = "dash_live_${channel.id}_${cleanedTitle.displayTitle}",
+                    isWidescreen = true,
+                    isChannelLogoStyle = true,
+                    maxDecodeWidthPx = 520,
+                    maxDecodeHeightPx = 292,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Subtle bottom scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.65f to Color.Transparent,
+                                    1.0f to ObsidianBlack.copy(alpha = 0.72f)
+                                )
                             )
                         )
-                    )
-            ) {
-                if (!channel.logoUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = channel.logoUrl,
-                        contentDescription = channel.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 22.dp, vertical = 14.dp)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = StreamFlixIcons.LiveTv,
-                            contentDescription = channel.title,
-                            tint = SilverText.copy(alpha = 0.7f),
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                }
+                )
 
-                // Top-left source & HD badges
+                // Top-left source & quality badges
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -607,7 +637,7 @@ private fun VistaarDashboardChannelCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(5.dp),
                         color = if (channel.isJioTvChannel) DashboardJioBlue else LivePulseRed
                     ) {
                         Text(
@@ -617,14 +647,14 @@ private fun VistaarDashboardChannelCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    if (isHd) {
+                    if (qualityBadge.isNotBlank() && qualityBadge != "SD") {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(5.dp),
                             color = ObsidianBlack.copy(alpha = 0.76f),
-                            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.25f))
+                            border = BorderStroke(1.dp, GlassBorder)
                         ) {
                             Text(
-                                text = "HD",
+                                text = qualityBadge,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = PureWhite,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -633,23 +663,24 @@ private fun VistaarDashboardChannelCard(
                     }
                 }
 
-                // Top-right favorite star or lock badge
+                // Top-right favorite star or lock badge (48.dp touch target preserved)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
+                        .padding(4.dp)
                 ) {
                     if (isLocked) {
                         Surface(
                             shape = CircleShape,
-                            color = ObsidianBlack.copy(alpha = 0.76f)
+                            color = ObsidianBlack.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, NetflixCrimson)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = "Locked channel",
                                 tint = NetflixCrimson,
                                 modifier = Modifier
-                                    .padding(5.dp)
+                                    .padding(6.dp)
                                     .size(14.dp)
                             )
                         }
@@ -657,16 +688,20 @@ private fun VistaarDashboardChannelCard(
                         Surface(
                             shape = CircleShape,
                             color = ObsidianBlack.copy(alpha = 0.72f),
-                            modifier = Modifier.clickable(onClick = onToggleFavorite)
+                            border = BorderStroke(1.dp, if (isFavorite) GoldAccent else GlassBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(28.dp)
+                                .clickable(onClick = onToggleFavorite)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Star,
-                                contentDescription = if (isFavorite) "Remove favourite" else "Add favourite",
-                                tint = if (isFavorite) GoldAccent else MutedText,
-                                modifier = Modifier
-                                    .padding(5.dp)
-                                    .size(14.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = if (isFavorite) "Remove favourite" else "Add favourite",
+                                    tint = if (isFavorite) GoldAccent else MutedText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -677,14 +712,14 @@ private fun VistaarDashboardChannelCard(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
-                            .size(26.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .background(if (channel.isJioTvChannel) DashboardJioBlue else NetflixCrimson),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Play ${channel.title}",
+                            contentDescription = "Play ${cleanedTitle.displayTitle}",
                             tint = PureWhite,
                             modifier = Modifier.size(16.dp)
                         )
@@ -695,30 +730,29 @@ private fun VistaarDashboardChannelCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = channel.title,
+                    text = cleanedTitle.displayTitle,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = PureWhite,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val metaText = buildString {
-                    append(channel.groupTitle)
-                    if (channel.channelLanguage.isNotBlank()) {
-                        append(" · ")
-                        append(channel.channelLanguage)
-                    }
+                val metaText = buildList {
+                    if (cleanedGroup.isNotBlank()) add(cleanedGroup)
+                    if (channel.channelLanguage.isNotBlank()) add(channel.channelLanguage)
+                }.joinToString(" · ")
+                if (metaText.isNotBlank()) {
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverText.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = metaText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SilverText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

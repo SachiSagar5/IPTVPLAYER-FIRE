@@ -1434,7 +1434,7 @@ fun Top10LiveRow(
                     item = item,
                     isLocked = isItemLocked(item),
                     isWidescreen = false,
-                    cardWidth = 122.dp,
+                    cardWidth = 148.dp,
                     onFocused = { onItemFocused?.invoke(item) },
                     onClick = { onItemClick(item) },
                     modifier = Modifier
