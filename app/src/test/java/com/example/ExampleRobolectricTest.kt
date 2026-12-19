@@ -15,6 +15,8 @@ import com.example.data.stalker.StalkerPortalClient
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import com.example.data.model.MediaItemEntity
 import com.example.ui.screens.LiveTvChannelsScreen
 import com.example.ui.screens.VistaarLiveTab
@@ -474,5 +476,198 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("profile_tile_main").assertDoesNotExist()
         composeRule.onNodeWithTag("profile_tile_cinema").assertDoesNotExist()
         composeRule.onNodeWithTag("profile_add_tile").assertDoesNotExist()
+    }
+
+    @Test
+    fun `git app updater selects release apk and checks latest release endpoint`() {
+        val sampleJson = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "Vistaar 1.2.0",
+              "body": "Bug fixes and faster live channel previews.",
+              "draft": false,
+              "published_at": "2026-12-18T12:00:00Z",
+              "html_url": "https://github.com/acme/vistaar-tv/releases/tag/v1.2.0",
+              "assets": [
+                {
+                  "name": "app-debug.apk",
+                  "browser_download_url": "https://github.com/acme/vistaar-tv/releases/download/v1.2.0/app-debug.apk",
+                  "size": 12000000
+                },
+                {
+                  "name": "vistaar-universal-release.apk",
+                  "browser_download_url": "https://github.com/acme/vistaar-tv/releases/download/v1.2.0/vistaar-universal-release.apk",
+                  "size": 14500000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = com.example.data.update.GitAppUpdater.parseLatestReleaseJson(sampleJson, "1.1.0")
+        assertTrue(parsed.isSuccess)
+        val release = parsed.getOrThrow()
+        org.junit.Assert.assertNotNull(release)
+        assertEquals("v1.2.0", release!!.tagName)
+        assertEquals("1.2.0", release.versionName)
+        assertEquals("vistaar-universal-release.apk", release.apkFileName)
+
+        // Same version returns null (up to date)
+        val upToDate = com.example.data.update.GitAppUpdater.parseLatestReleaseJson(sampleJson, "1.2.0")
+        assertTrue(upToDate.isSuccess)
+        org.junit.Assert.assertNull(upToDate.getOrThrow())
+
+        // Verify real HTTP check against a local mock GitHub Releases server
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        var requestedPath = ""
+        val serverThread = Thread {
+            server.use { ss ->
+                ss.soTimeout = 5000
+                ss.accept().use { socket ->
+                    val reader = java.io.BufferedReader(java.io.InputStreamReader(socket.getInputStream()))
+                    requestedPath = reader.readLine().orEmpty()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val bytes = sampleJson.toByteArray(Charsets.UTF_8)
+                    val out = socket.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${bytes.size}\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+                    )
+                    out.write(bytes)
+                    out.flush()
+                }
+            }
+        }
+        serverThread.start()
+
+        val checkResult = kotlinx.coroutines.runBlocking {
+            com.example.data.update.GitAppUpdater.checkForUpdate(
+                repoInput = "https://github.com/acme/vistaar-tv",
+                currentVersionName = "1.1.0",
+                apiBaseUrl = "http://127.0.0.1:$port"
+            )
+        }
+        serverThread.join(5000)
+
+        assertTrue("Expected /repos/acme/vistaar-tv/releases/latest, got: $requestedPath", requestedPath.contains("/repos/acme/vistaar-tv/releases/latest"))
+        assertTrue(checkResult.isSuccess)
+        assertEquals("v1.2.0", checkResult.getOrThrow()?.tagName)
+    }
+
+    @Test
+    fun `settings screen shows app updates card and saves repo`() {
+        var savedRepo: String? = null
+        var checkedOverride: String? = null
+
+        val uiState = StreamFlixUiState(
+            currentDestination = AppDestination.SETTINGS,
+            isCatalogLoaded = true,
+            showProfilePicker = false,
+            settings = AppSettings(updateRepoSlug = "acme/vistaar-tv", autoCheckUpdates = true)
+        )
+
+        composeRule.setContent {
+            StreamFlixTheme {
+                com.example.ui.screens.SettingsScreen(
+                    uiState = uiState,
+                    onSetProfileName = {},
+                    onToggleParental = {},
+                    onSetOrChangePin = {},
+                    onToggleKidsMode = {},
+                    onToggleSessionUnlock = {},
+                    onSelectPlayerMode = {},
+                    onSelectExternalPackage = {},
+                    onSetAutoPlayNextEpisode = {},
+                    onSetAutoRefreshIntervalHours = {},
+                    onExportBackup = {},
+                    onRestoreBackup = {},
+                    onOpenCategoryManager = {},
+                    onExportMacPortalToM3u = { _, _, _, _, _ -> },
+                    onOpenQrPhoneSync = {},
+                    onOpenPlaylistsScreen = {},
+                    onSaveUpdateRepo = { savedRepo = it },
+                    onCheckForUpdates = { checkedOverride = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("settings_current_version_text").performScrollTo().assertExists()
+        composeRule.onNodeWithTag("settings_save_update_repo_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_check_updates_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("acme/vistaar-tv", savedRepo)
+        assertEquals("acme/vistaar-tv", checkedOverride)
+    }
+
+    @Test
+    fun `cinema hero stage and category filter bar render sanitized metadata and far-right manage groups`() {
+        val movie1 = MediaItemEntity(
+            id = 501L,
+            playlistId = 1L,
+            title = "EN - Dune Part Two 4K HDR",
+            groupTitle = "EN|4K|MOVIES",
+            year = "2024",
+            durationMs = 9_960_000L, // 2h 46m
+            streamUrl = "http://cdn.test/dune.mkv",
+            contentType = ContentType.MOVIE
+        )
+        val movie2 = MediaItemEntity(
+            id = 502L,
+            playlistId = 1L,
+            title = "Arrival 1080P",
+            groupTitle = "Sci-Fi",
+            year = "2016",
+            streamUrl = "http://cdn.test/arrival.mkv",
+            contentType = ContentType.MOVIE
+        )
+
+        var manageClicked = false
+        var selectedCat: String? = "Sci-Fi"
+
+        composeRule.setContent {
+            StreamFlixTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.CinemaHeroStage(
+                        candidates = listOf(movie1, movie2),
+                        activeItem = movie1,
+                        isLocked = false,
+                        isWideScreen = true,
+                        heroHeight = 360.dp,
+                        onSelectHeroItem = {},
+                        onPlay = {},
+                        onToggleWatchlist = {},
+                        onOpenDetails = {}
+                    )
+                    com.example.ui.components.CinemaCategoryFilterBar(
+                        categories = listOf("4K Movies", "Sci-Fi", "Hindi"),
+                        selectedCategory = selectedCat,
+                        pinnedCategories = emptyList(),
+                        hiddenCount = 0,
+                        onSelectCategory = { selectedCat = it },
+                        onOpenCategoryManager = { manageClicked = true }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("cinema_hero_stage").assertExists()
+        composeRule.onNodeWithTag("cinema_hero_title").assertExists()
+        composeRule.onNodeWithTag("cinema_hero_quality_badge").assertExists()
+        composeRule.onNodeWithTag("hero_play_button").assertExists()
+        composeRule.onNodeWithTag("hero_watchlist_button").assertExists()
+        composeRule.onNodeWithTag("hero_info_button").assertExists()
+        composeRule.onNodeWithTag("hero_switcher_thumb_502").assertExists()
+        composeRule.onNodeWithTag("filter_cat_all").performClick()
+        composeRule.onNodeWithTag("manage_groups_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(null, selectedCat)
+        assertTrue(manageClicked)
     }
 }

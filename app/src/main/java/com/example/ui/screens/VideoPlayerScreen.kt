@@ -133,6 +133,8 @@ fun VideoPlayerScreen(
     previousLiveChannel: MediaItemEntity? = null,
     nextEpisode: MediaItemEntity? = null,
     autoPlayNextEpisode: Boolean = true,
+    preferredAudioMode: String = "auto",
+    preferredSubtitlesEnabled: Boolean = false,
     isInPipMode: Boolean = false,
     isPipSupported: Boolean = false,
     onSelectLiveChannel: (MediaItemEntity) -> Unit = {},
@@ -195,6 +197,7 @@ fun VideoPlayerScreen(
     var audioTracks by remember(item.id, item.streamUrl) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
     var subtitleTracks by remember(item.id, item.streamUrl) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var appliedInitialTrackPrefs by remember(item.id, item.streamUrl) { mutableStateOf(false) }
 
     // Live TV Mini-Guide Drawer & Series Auto-Play Up-Next state
     var showMiniGuide by remember { mutableStateOf(false) }
@@ -392,8 +395,33 @@ fun VideoPlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                audioTracks = extractAudioTracks(tracks)
-                subtitleTracks = extractSubtitleTracks(tracks)
+                val parsedAudio = extractAudioTracks(tracks)
+                val parsedSubs = extractSubtitleTracks(tracks)
+                audioTracks = parsedAudio
+                subtitleTracks = parsedSubs
+                if (!appliedInitialTrackPrefs && (parsedAudio.isNotEmpty() || parsedSubs.isNotEmpty())) {
+                    appliedInitialTrackPrefs = true
+                    if (preferredAudioMode != "auto" && parsedAudio.isNotEmpty()) {
+                        val match = when (preferredAudioMode) {
+                            "original" -> parsedAudio.firstOrNull { it.isSupported }
+                            "en" -> parsedAudio.firstOrNull { it.isSupported && it.label.contains("English", ignoreCase = true) }
+                            "hi" -> parsedAudio.firstOrNull { it.isSupported && it.label.contains("Hindi", ignoreCase = true) }
+                            else -> null
+                        }
+                        if (match != null && !match.isSelected) {
+                            selectAudioTrack(exoPlayer, match)
+                        }
+                    }
+                    if (preferredSubtitlesEnabled && parsedSubs.isNotEmpty()) {
+                        val subMatch = parsedSubs.firstOrNull { it.isSupported && it.label.contains("English", ignoreCase = true) }
+                            ?: parsedSubs.firstOrNull { it.isSupported }
+                        if (subMatch != null && !subMatch.isSelected) {
+                            selectSubtitleTrack(exoPlayer, subMatch)
+                        }
+                    } else if (!preferredSubtitlesEnabled && parsedSubs.any { it.isSelected }) {
+                        selectSubtitleTrack(exoPlayer, null)
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {

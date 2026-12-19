@@ -1580,10 +1580,111 @@ class ExampleUnitTest {
             com.example.ui.components.formatMiniPreviewError("HTTP 404 not found")
         )
     }
+
+    @Test
+    fun gitAppUpdater_parsesRepoSlugsAndComparesVersions() {
+        val updater = com.example.data.update.GitAppUpdater
+
+        assertEquals("acme/vistaar-tv", updater.parseGitHubRepoSlug("acme/vistaar-tv"))
+        assertEquals("acme/vistaar-tv", updater.parseGitHubRepoSlug("https://github.com/acme/vistaar-tv"))
+        assertEquals("acme/vistaar-tv", updater.parseGitHubRepoSlug("https://github.com/acme/vistaar-tv.git"))
+        assertEquals("acme/vistaar-tv", updater.parseGitHubRepoSlug("https://github.com/acme/vistaar-tv/releases/latest"))
+        assertEquals("acme/vistaar-tv", updater.parseGitHubRepoSlug("git@github.com:acme/vistaar-tv.git"))
+        org.junit.Assert.assertNull(updater.parseGitHubRepoSlug(""))
+        org.junit.Assert.assertNull(updater.parseGitHubRepoSlug("https://example.com/acme/vistaar-tv"))
+        org.junit.Assert.assertNull(updater.parseGitHubRepoSlug("../etc/passwd"))
+        org.junit.Assert.assertNull(updater.parseGitHubRepoSlug("onlyowner"))
+
+        assertTrue(updater.isNewerVersion("v1.2.0", "1.1.0"))
+        assertTrue(updater.isNewerVersion("1.1.1", "1.1.0"))
+        assertTrue(updater.isNewerVersion("v2.0", "1.9.9"))
+        assertTrue(updater.isNewerVersion("v1.2.0", "1.2.0-beta1"))
+        assertFalse(updater.isNewerVersion("v1.1.0", "1.1.0"))
+        assertFalse(updater.isNewerVersion("v1.0.9", "1.1.0"))
+        assertFalse(updater.isNewerVersion("v1.2.0-rc1", "1.2.0"))
+        assertFalse(updater.isNewerVersion("nightly", "1.1.0"))
+
+        assertEquals("app-release.apk", updater.sanitizeApkFileName("../../app-release.apk", "v1.2.0"))
+        assertEquals("update_1.2.0.apk", updater.sanitizeApkFileName("badname.zip", "v1.2.0"))
+        assertEquals("1.5 MB", updater.formatBytes((1.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun cinemaDisplayHelper_sanitizesTitlesFiltersHeroAndBuildsNonRedundantSubtitles() {
+        val helper = com.example.ui.components.CinemaDisplayHelper
+
+        // Prefix stripping
+        val eng247 = helper.sanitizeMediaDisplayTitle("ENG - 24/7 Die Hard")
+        assertEquals("Die Hard", eng247.displayTitle)
+        assertEquals("EN", eng247.prefixBadge)
+
+        val enPrefix = helper.sanitizeMediaDisplayTitle("EN - Dune Part Two")
+        assertEquals("Dune Part Two", enPrefix.displayTitle)
+        assertEquals("EN", enPrefix.prefixBadge)
+
+        val bracket4k = helper.sanitizeMediaDisplayTitle("[4K] Blade Runner 2049")
+        assertEquals("Blade Runner 2049", bracket4k.displayTitle)
+        assertEquals("4K", bracket4k.prefixBadge)
+
+        // Category slug cleanup
+        assertEquals("EN · 4K · MOVIES", helper.cleanCategoryLabel("EN|4K|MOVIES"))
+
+        // Quality badges never claim HD on 504p/480p/SD streams
+        val lowRes = MediaItemEntity(
+            id = 1L,
+            playlistId = 1L,
+            title = "ENG - 24/7 Arnold Movies 504P",
+            groupTitle = "24/7 ENGLISH MOVIES",
+            streamUrl = "http://cdn.test/504p.m3u8",
+            contentType = ContentType.MOVIE,
+            ratingLabel = "HD"
+        )
+        assertEquals("504P", helper.extractQualityBadge(lowRes))
+        assertTrue(helper.is24x7Channel(lowRes))
+        assertTrue(helper.isLowResStream(lowRes))
+
+        val uhdMovie = MediaItemEntity(
+            id = 2L,
+            playlistId = 1L,
+            title = "Interstellar 4K HDR",
+            groupTitle = "4K Movies",
+            year = "2014",
+            streamUrl = "http://cdn.test/interstellar.mkv",
+            logoUrl = "https://cdn.test/interstellar.jpg",
+            contentType = ContentType.MOVIE,
+            description = "Explorers travel through a wormhole in space."
+        )
+        assertEquals("4K HDR", helper.extractQualityBadge(uhdMovie))
+        assertFalse(helper.is24x7Channel(uhdMovie))
+        assertFalse(helper.isLowResStream(uhdMovie))
+
+        val liveChannel = MediaItemEntity(
+            id = 3L,
+            playlistId = 1L,
+            title = "News Live",
+            groupTitle = "Live News",
+            streamUrl = "http://cdn.test/live.m3u8",
+            contentType = ContentType.LIVE_TV
+        )
+
+        // Hero candidates in MOVIES strictly exclude Live TV, 24/7 channels, and 504p streams
+        val candidates = helper.selectFeaturedHeroCandidates(
+            items = listOf(liveChannel, lowRes, uhdMovie),
+            destination = com.example.ui.viewmodel.AppDestination.MOVIES,
+            isItemLocked = { false }
+        )
+        assertEquals(listOf(uhdMovie.id), candidates.map { it.id })
+
+        // Card subtitle omits redundant row group title and shows Year · Quality
+        val sub = helper.buildCinemaCardSubtitle(uhdMovie, rowGroupTitle = "4K Movies")
+        assertEquals("2014 · 4K HDR", sub)
+        assertFalse(sub.contains("4K Movies", ignoreCase = true))
+
+        // Deterministic fallback style is stable per seed and varies across distinct titles
+        val s1a = helper.deterministicCardStyle("10_Heat")
+        val s1b = helper.deterministicCardStyle("10_Heat")
+        val s2 = helper.deterministicCardStyle("11_Casino")
+        assertEquals(s1a, s1b)
+        assertTrue(s1a != s2)
+    }
 }
-
-
-
-
-
-

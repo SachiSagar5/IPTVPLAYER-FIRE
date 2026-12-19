@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -88,7 +89,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.UserProfile
+import com.example.data.update.GitAppUpdater
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CategoryManagerDialog
 import com.example.ui.components.ExternalPlayerChooserDialog
 import com.example.ui.components.JioTvLoginDialog
@@ -219,6 +225,20 @@ fun StreamFlixApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val unknownAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onUnknownAppsPermissionResult(context)
+    }
+    val launchUnknownAppsSettings = remember(context, unknownAppsLauncher) {
+        {
+            runCatching {
+                unknownAppsLauncher.launch(GitAppUpdater.createInstallUnknownAppsIntent(context))
+            }
+            Unit
+        }
+    }
 
     LaunchedEffect(uiState.activePlayerItem != null) {
         onActivePlayerChanged(uiState.activePlayerItem != null)
@@ -455,11 +475,12 @@ fun StreamFlixApp(
                                 isWideScreen = isWideScreen,
                                 screenHeight = screenHeight,
                                 topOverlay = if (isWideScreen) {
-                                    {
+                                    { isScrolled ->
                                         NetflixDashboardTopBar(
                                             currentDestination = destination,
                                             activeProfile = uiState.settings.activeProfile,
                                             isFloatingOverHero = true,
+                                            isScrolled = isScrolled,
                                             onSelectDestination = viewModel::navigateTo,
                                             onOpenProfiles = viewModel::openProfilePicker
                                         )
@@ -552,6 +573,18 @@ fun StreamFlixApp(
                                     onExportMacPortalToM3u = viewModel::exportMacPortalToM3u,
                                     onOpenQrPhoneSync = viewModel::startQrPhoneSync,
                                     onOpenPlaylistsScreen = { viewModel.navigateTo(AppDestination.PLAYLISTS) },
+                                    onSaveUpdateRepo = viewModel::saveUpdateRepo,
+                                    onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                                    onCheckForUpdates = { overrideRepo ->
+                                        viewModel.checkForAppUpdate(
+                                            silentIfUpToDate = false,
+                                            overrideRepoInput = overrideRepo
+                                        )
+                                    },
+                                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate(context) },
+                                    onInstallReadyUpdate = { viewModel.installDownloadedUpdate(context) },
+                                    onRequestInstallPermission = launchUnknownAppsSettings,
+                                    onOpenUpdateDialog = viewModel::openUpdateDialog,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -559,6 +592,10 @@ fun StreamFlixApp(
                 }
             }
         }
+
+        // Inline Audio/Subtitle preferences selected in Detail modal (applied when ExoPlayer loads tracks)
+        var preferredAudioMode by remember { mutableStateOf("auto") }
+        var preferredSubtitlesEnabled by remember { mutableStateOf(false) }
 
         // Fullscreen Media Detail Overlay
         AnimatedVisibility(
@@ -588,6 +625,10 @@ fun StreamFlixApp(
                     relatedItems = related,
                     isPlayerOpen = uiState.activePlayerItem != null || uiState.isResolvingStream,
                     isItemLocked = { viewModel.isItemLocked(it, uiState) },
+                    preferredAudioMode = preferredAudioMode,
+                    preferredSubtitlesEnabled = preferredSubtitlesEnabled,
+                    onSelectAudioMode = { preferredAudioMode = it },
+                    onToggleSubtitles = { preferredSubtitlesEnabled = it },
                     onPlay = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
                     onPlayFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlay = { viewModel.openExternalPlayerChooser(it) },
@@ -617,6 +658,10 @@ fun StreamFlixApp(
                     isLoadingEpisodes = uiState.isLoadingSeriesEpisodes,
                     isPlayerOpen = uiState.activePlayerItem != null || uiState.isResolvingStream,
                     isSeriesLocked = { viewModel.isSeriesLocked(it, uiState) },
+                    preferredAudioMode = preferredAudioMode,
+                    preferredSubtitlesEnabled = preferredSubtitlesEnabled,
+                    onSelectAudioMode = { preferredAudioMode = it },
+                    onToggleSubtitles = { preferredSubtitlesEnabled = it },
                     onPlayEpisode = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = false) },
                     onPlayEpisodeFromStart = { viewModel.requestPlay(it, forceExternal = false, startFromBeginning = true) },
                     onExternalPlayEpisode = { viewModel.openExternalPlayerChooser(it) },
@@ -647,6 +692,8 @@ fun StreamFlixApp(
                 previousLiveChannel = uiState.previousLiveChannel,
                 nextEpisode = uiState.nextSeriesEpisode,
                 autoPlayNextEpisode = uiState.settings.autoPlayNextEpisode,
+                preferredAudioMode = preferredAudioMode,
+                preferredSubtitlesEnabled = preferredSubtitlesEnabled,
                 isInPipMode = isInPipMode,
                 isPipSupported = isPipSupported,
                 onSelectLiveChannel = viewModel::selectLiveChannelFromGuide,
@@ -907,6 +954,19 @@ fun StreamFlixApp(
                 }
             )
         }
+
+        // GitHub Releases In-Place App Update Dialog
+        if (uiState.showUpdateDialog) {
+            AppUpdateDialog(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                updateState = uiState.updateState,
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(context) },
+                onInstallReadyApk = { viewModel.installDownloadedUpdate(context) },
+                onRequestInstallPermission = launchUnknownAppsSettings,
+                onSkipVersion = viewModel::skipUpdateVersion,
+                onDismiss = viewModel::dismissUpdateDialog
+            )
+        }
     }
 }
 
@@ -920,6 +980,7 @@ private fun NetflixDashboardTopBar(
     currentDestination: AppDestination,
     activeProfile: UserProfile,
     isFloatingOverHero: Boolean,
+    isScrolled: Boolean = false,
     onSelectDestination: (AppDestination) -> Unit,
     onOpenProfiles: () -> Unit
 ) {
@@ -934,26 +995,36 @@ private fun NetflixDashboardTopBar(
         )
     }
 
-    Row(
+    val headerBgColor by animateColorAsState(
+        targetValue = when {
+            !isFloatingOverHero -> ObsidianBlack
+            isScrolled -> GlassSurface
+            else -> Color.Transparent
+        },
+        label = "top_bar_bg_transition"
+    )
+    val showBottomHairline = !isFloatingOverHero || isScrolled
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isFloatingOverHero) {
-                    Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
-                } else {
-                    Modifier
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF07080D), ObsidianBlack)
-                            )
-                        )
-                        .statusBarsPadding()
-                        .padding(horizontal = 28.dp, vertical = 12.dp)
-                }
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .background(headerBgColor)
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isFloatingOverHero) {
+                        Modifier.padding(horizontal = 28.dp, vertical = if (isScrolled) 10.dp else 16.dp)
+                    } else {
+                        Modifier
+                            .statusBarsPadding()
+                            .padding(horizontal = 28.dp, vertical = 12.dp)
+                    }
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
         // Pure bold crimson STREAMFLIX wordmark (left)
         var logoFocused by remember { mutableStateOf(false) }
         Box(
@@ -985,7 +1056,7 @@ private fun NetflixDashboardTopBar(
         ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = if (isFloatingOverHero) ObsidianBlack.copy(alpha = 0.56f) else GlassSurface,
+                color = if (isFloatingOverHero && !isScrolled) ObsidianBlack.copy(alpha = 0.56f) else GlassSurface,
                 border = BorderStroke(1.dp, GlassBorder)
             ) {
                 Row(
@@ -1113,6 +1184,15 @@ private fun NetflixDashboardTopBar(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+        }
+        if (showBottomHairline) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(GlassBorder)
+            )
         }
     }
 }

@@ -37,6 +37,9 @@ class SettingsDataStore(private val context: Context) {
         val PINNED_CATEGORIES_JSON = stringPreferencesKey("pinned_categories_json")
         val AUTO_PLAY_NEXT_EPISODE = booleanPreferencesKey("auto_play_next_episode")
         val AUTO_REFRESH_INTERVAL_HOURS = intPreferencesKey("auto_refresh_interval_hours")
+        val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -66,7 +69,10 @@ class SettingsDataStore(private val context: Context) {
             hiddenCategories = prefs[Keys.HIDDEN_CATEGORIES] ?: emptySet(),
             pinnedCategories = parseStringList(prefs[Keys.PINNED_CATEGORIES_JSON]),
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EPISODE] ?: true,
-            autoRefreshIntervalHours = prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] ?: 24
+            autoRefreshIntervalHours = prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] ?: 24,
+            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG] ?: "",
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: ""
         )
     }
 
@@ -322,6 +328,24 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    suspend fun setUpdateRepoSlug(slug: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.UPDATE_REPO_SLUG] = slug.trim()
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.AUTO_CHECK_UPDATES] = enabled
+        }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.SKIPPED_UPDATE_TAG] = tag.trim()
+        }
+    }
+
     suspend fun restoreBackupSettings(
         settings: AppSettings,
         remappedFavoriteKeys: Set<String>
@@ -343,6 +367,10 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.PINNED_CATEGORIES_JSON] = serializeStringList(settings.pinnedCategories)
             prefs[Keys.AUTO_PLAY_NEXT_EPISODE] = settings.autoPlayNextEpisode
             prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] = settings.autoRefreshIntervalHours.coerceAtLeast(0)
+            if (settings.updateRepoSlug.isNotBlank()) {
+                prefs[Keys.UPDATE_REPO_SLUG] = settings.updateRepoSlug.trim()
+            }
+            prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
         }
     }
 

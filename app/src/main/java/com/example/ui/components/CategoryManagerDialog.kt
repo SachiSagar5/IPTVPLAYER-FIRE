@@ -54,16 +54,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.CatalogPriority
-import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.HighCardSurface
+import com.example.ui.theme.InactivePillGlass
 import com.example.ui.theme.MatchGreen
 import com.example.ui.theme.MutedText
 import com.example.ui.theme.NetflixCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
-import com.example.ui.theme.SubtleBorder
 
 private enum class GroupFilterTab(val label: String) {
     ALL("All"),
@@ -126,14 +126,14 @@ fun CategoryManagerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianBlack.copy(alpha = 0.78f))
+                .background(ObsidianBlack.copy(alpha = 0.84f))
                 .padding(horizontal = 16.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CharcoalSurface,
-                border = BorderStroke(1.dp, SubtleBorder),
+                shape = RoundedCornerShape(18.dp),
+                color = ElevatedCardSurface,
+                border = BorderStroke(1.dp, GlassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 740.dp)
@@ -222,7 +222,7 @@ fun CategoryManagerDialog(
                             focusedContainerColor = ObsidianBlack,
                             unfocusedContainerColor = ObsidianBlack,
                             focusedBorderColor = PureWhite,
-                            unfocusedBorderColor = SubtleBorder,
+                            unfocusedBorderColor = GlassBorder,
                             focusedTextColor = PureWhite,
                             unfocusedTextColor = PureWhite,
                             cursorColor = NetflixCrimson
@@ -253,13 +253,13 @@ fun CategoryManagerDialog(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = PureWhite,
                                     selectedLabelColor = ObsidianBlack,
-                                    containerColor = ElevatedCardSurface,
+                                    containerColor = InactivePillGlass,
                                     labelColor = SilverText
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = selected,
-                                    borderColor = SubtleBorder
+                                    borderColor = GlassBorder
                                 )
                             )
                         }
@@ -271,11 +271,11 @@ fun CategoryManagerDialog(
                     ) {
                         OutlinedButton(
                             onClick = { onShowAll(allCategoriesSorted) },
-                            border = BorderStroke(1.dp, SubtleBorder),
+                            border = BorderStroke(1.dp, GlassBorder),
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .height(42.dp)
+                                .height(48.dp)
                                 .testTag("category_manager_show_all_button")
                         ) {
                             Text("Show All", color = PureWhite, style = MaterialTheme.typography.labelMedium)
@@ -283,11 +283,11 @@ fun CategoryManagerDialog(
                         OutlinedButton(
                             onClick = { onHideAllExceptPinned(allCategoriesSorted) },
                             enabled = pinnedCount > 0,
-                            border = BorderStroke(1.dp, if (pinnedCount > 0) GoldAccent.copy(alpha = 0.7f) else SubtleBorder),
+                            border = BorderStroke(1.dp, if (pinnedCount > 0) GoldAccent.copy(alpha = 0.7f) else GlassBorder),
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .height(42.dp)
+                                .height(48.dp)
                                 .testTag("category_manager_keep_pinned_button")
                         ) {
                             Text(
@@ -303,14 +303,14 @@ fun CategoryManagerDialog(
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .height(42.dp)
+                                .height(48.dp)
                                 .testTag("category_manager_reset_button")
                         ) {
                             Text("Reset", color = NetflixCrimson, style = MaterialTheme.typography.labelMedium)
                         }
                     }
 
-                    HorizontalDivider(color = SubtleBorder)
+                    HorizontalDivider(color = GlassBorder)
 
                     // Category Rows List
                     if (filteredCategories.isEmpty()) {
@@ -349,14 +349,14 @@ fun CategoryManagerDialog(
                                     color = when {
                                         isPinned -> HighCardSurface
                                         isHidden -> ObsidianBlack.copy(alpha = 0.55f)
-                                        else -> ElevatedCardSurface
+                                        else -> ObsidianBlack.copy(alpha = 0.36f)
                                     },
                                     border = BorderStroke(
                                         width = 1.dp,
                                         color = when {
                                             isPinned -> GoldAccent.copy(alpha = 0.55f)
-                                            isHidden -> SubtleBorder.copy(alpha = 0.45f)
-                                            else -> SubtleBorder
+                                            isHidden -> GlassBorder.copy(alpha = 0.45f)
+                                            else -> GlassBorder
                                         }
                                     ),
                                     modifier = Modifier.fillMaxWidth()
@@ -374,7 +374,7 @@ fun CategoryManagerDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Text(
-                                                    text = category,
+                                                    text = CinemaDisplayHelper.cleanCategoryLabel(category),
                                                     style = MaterialTheme.typography.titleSmall,
                                                     fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (isHidden) MutedText else PureWhite,

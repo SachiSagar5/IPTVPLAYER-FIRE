@@ -61,11 +61,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
+import com.example.BuildConfig
 import com.example.data.backup.AutoRefreshPolicy
 import com.example.data.backup.StreamFlixBackupManager
 import com.example.data.model.PlayerMode
 import com.example.data.model.PlaylistSourceType
 import com.example.data.parser.M3uExporter
+import com.example.data.update.AppUpdateState
+import com.example.data.update.GitAppUpdater
 import com.example.ui.components.StreamFlixIcons
 import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.CrimsonBright
@@ -108,11 +112,19 @@ fun SettingsScreen(
     ) -> Unit,
     onOpenQrPhoneSync: () -> Unit,
     onOpenPlaylistsScreen: () -> Unit,
+    onSaveUpdateRepo: (String) -> Unit = {},
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckForUpdates: (String?) -> Unit = {},
+    onDownloadAndInstallUpdate: () -> Unit = {},
+    onInstallReadyUpdate: () -> Unit = {},
+    onRequestInstallPermission: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
     var profileDraft by remember(settings.profileName) { mutableStateOf(settings.profileName) }
     var isEditingProfileName by remember { mutableStateOf(false) }
+    var updateRepoDraft by remember(settings.updateRepoSlug) { mutableStateOf(settings.updateRepoSlug) }
 
     val macPortals = remember(uiState.playlists) {
         uiState.playlists.filter { it.sourceType == PlaylistSourceType.STALKER_PORTAL }
@@ -372,6 +384,296 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // App Updates (GitHub Releases In-Place Auto-Update) Card
+        item {
+            SettingsCard(title = "App Updates (GitHub)", icon = StreamFlixIcons.Download) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Installed Version",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverText
+                        )
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = PureWhite,
+                            modifier = Modifier.testTag("settings_current_version_text")
+                        )
+                    }
+                    when (val uState = uiState.updateState) {
+                        is AppUpdateState.UpToDate -> Surface(
+                            color = MatchGreen.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "UP TO DATE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MatchGreen,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        is AppUpdateState.UpdateAvailable,
+                        is AppUpdateState.ReadyToInstall -> Surface(
+                            color = NetflixCrimson.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "UPDATE READY",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = CrimsonBright,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = updateRepoDraft,
+                    onValueChange = { updateRepoDraft = it },
+                    label = { Text("GitHub Repository (owner/repo or URL)") },
+                    placeholder = { Text("example: myname/my-iptv-app") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = ObsidianBlack,
+                        unfocusedContainerColor = ObsidianBlack,
+                        focusedBorderColor = PureWhite,
+                        unfocusedBorderColor = SubtleBorder,
+                        focusedTextColor = PureWhite,
+                        unfocusedTextColor = PureWhite,
+                        cursorColor = NetflixCrimson
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_update_repo_input")
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSaveUpdateRepo(updateRepoDraft) },
+                        border = BorderStroke(1.dp, GlassBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_save_update_repo_button")
+                    ) {
+                        Text("Save Repo", color = PureWhite)
+                    }
+                    Button(
+                        onClick = { onCheckForUpdates(updateRepoDraft.ifBlank { null }) },
+                        enabled = uiState.updateState !is AppUpdateState.Checking &&
+                            uiState.updateState !is AppUpdateState.Downloading,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NetflixCrimson,
+                            contentColor = PureWhite
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_check_updates_button")
+                    ) {
+                        if (uiState.updateState is AppUpdateState.Checking) {
+                            CircularProgressIndicator(
+                                color = PureWhite,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Checking…")
+                        } else {
+                            Text("Check Updates")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-check on Launch",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "Silently check GitHub Releases when the app opens and prompt if a newer APK is published.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilverText
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = onToggleAutoCheckUpdates,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PureWhite,
+                            checkedTrackColor = NetflixCrimson,
+                            uncheckedThumbColor = SilverText,
+                            uncheckedTrackColor = ElevatedCardSurface
+                        ),
+                        modifier = Modifier.testTag("settings_auto_update_switch")
+                    )
+                }
+
+                when (val uState = uiState.updateState) {
+                    is AppUpdateState.UpdateAvailable -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianBlack,
+                            border = BorderStroke(1.dp, NetflixCrimson.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "v${uState.release.versionName} available (${GitAppUpdater.formatBytes(uState.release.apkSizeBytes)})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MatchGreen
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = onDownloadAndInstallUpdate,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = NetflixCrimson,
+                                            contentColor = PureWhite
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_download_update_button")
+                                    ) {
+                                        Text("Download & Install")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenUpdateDialog,
+                                        border = BorderStroke(1.dp, GlassBorder),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Notes", color = PureWhite)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is AppUpdateState.Downloading -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (uState.progress < 0f) {
+                                LinearProgressIndicator(
+                                    color = NetflixCrimson,
+                                    trackColor = ElevatedCardSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { uState.progress.coerceIn(0f, 1f) },
+                                    color = NetflixCrimson,
+                                    trackColor = ElevatedCardSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            }
+                            Text(
+                                text = "Downloading v${uState.release.versionName}: ${GitAppUpdater.formatBytes(uState.downloadedBytes)}" +
+                                    if (uState.totalBytes > 0L) " / ${GitAppUpdater.formatBytes(uState.totalBytes)}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverText
+                            )
+                        }
+                    }
+
+                    is AppUpdateState.PermissionRequired -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onRequestInstallPermission,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NetflixCrimson,
+                                contentColor = PureWhite
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_allow_install_button")
+                        ) {
+                            Text("Allow Unknown Apps & Install v${uState.release.versionName}")
+                        }
+                    }
+
+                    is AppUpdateState.ReadyToInstall -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onInstallReadyUpdate,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MatchGreen,
+                                contentColor = ObsidianBlack
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_install_ready_button")
+                        ) {
+                            Text("Install v${uState.release.versionName} Now", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    is AppUpdateState.UpToDate -> {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "You're running the latest release (v${uState.currentVersion}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MatchGreen,
+                            modifier = Modifier.testTag("settings_update_status_text")
+                        )
+                    }
+
+                    is AppUpdateState.Error -> {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = uState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonBright,
+                            modifier = Modifier.testTag("settings_update_error_text")
+                        )
+                    }
+
+                    AppUpdateState.Idle, AppUpdateState.Checking -> Unit
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Installs in-place without uninstalling so your profiles, playlists, and settings stay intact. Publish GitHub Releases APKs signed with the same key and a higher version.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MutedText
+                )
             }
         }
 

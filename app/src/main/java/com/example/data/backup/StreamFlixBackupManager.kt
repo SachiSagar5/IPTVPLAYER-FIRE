@@ -171,6 +171,8 @@ object StreamFlixBackupManager {
                     put("pinnedCategories", toJsonArray(settings.pinnedCategories))
                     put("autoPlayNextEpisode", settings.autoPlayNextEpisode)
                     put("autoRefreshIntervalHours", settings.autoRefreshIntervalHours)
+                    put("updateRepoSlug", settings.updateRepoSlug)
+                    put("autoCheckUpdates", settings.autoCheckUpdates)
 
                     val profilesArr = JSONArray()
                     settings.profiles.forEach { profile ->
@@ -277,7 +279,9 @@ object StreamFlixBackupManager {
                 hiddenCategories = readStringSet(sObj.optJSONArray("hiddenCategories")),
                 pinnedCategories = readStringList(sObj.optJSONArray("pinnedCategories")),
                 autoPlayNextEpisode = sObj.optBoolean("autoPlayNextEpisode", true),
-                autoRefreshIntervalHours = sObj.optInt("autoRefreshIntervalHours", 24).coerceAtLeast(0)
+                autoRefreshIntervalHours = sObj.optInt("autoRefreshIntervalHours", 24).coerceAtLeast(0),
+                updateRepoSlug = sObj.optString("updateRepoSlug", "").trim(),
+                autoCheckUpdates = sObj.optBoolean("autoCheckUpdates", true)
             )
         } else {
             AppSettings()

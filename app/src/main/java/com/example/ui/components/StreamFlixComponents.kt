@@ -1124,26 +1124,41 @@ fun MediaPosterCard(
     onFocused: (() -> Unit)? = null,
     titleOverride: String? = null,
     subtitleOverride: String? = null,
+    rowGroupTitle: String? = null,
     showProgress: Boolean = false,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    cardWidth: Dp = if (isWidescreen) 216.dp else 136.dp
+    cardWidth: Dp = if (isWidescreen) 248.dp else 168.dp
 ) {
     val aspect = if (isWidescreen) 16f / 9f else 2f / 3f
-    val displayTitle = titleOverride ?: if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
+    val rawTitle = titleOverride ?: if (item.contentType == ContentType.SERIES && item.seriesName.isNotBlank()) {
         item.seriesName
     } else {
         item.title
     }
+    val cleaned = remember(rawTitle) { CinemaDisplayHelper.sanitizeMediaDisplayTitle(rawTitle) }
+    val isLiveLike = remember(item.contentType, item.title, item.groupTitle) {
+        CinemaDisplayHelper.is24x7Channel(item)
+    }
+    val qualityBadge = remember(item) { CinemaDisplayHelper.extractQualityBadge(item) }
+    val cardSubtitle = remember(item, rowGroupTitle, subtitleOverride) {
+        CinemaDisplayHelper.buildCinemaCardSubtitle(
+            item = item,
+            rowGroupTitle = rowGroupTitle,
+            subtitleOverride = subtitleOverride
+        )
+    }
+    val cardShape = RoundedCornerShape(12.dp)
 
     Box(
         modifier = modifier
             .width(cardWidth)
             .aspectRatio(aspect)
             .netflixTvFocusable(
-                shape = RoundedCornerShape(11.dp),
-                focusedScale = 1.09f,
-                focusedBorderWidth = 2.5.dp,
+                shape = cardShape,
+                focusedScale = 1.06f,
+                focusedBorderWidth = 2.dp,
+                focusedBorderColor = PureWhite,
                 unfocusedBorderColor = GlassBorder,
                 onFocused = onFocused,
                 onClick = onClick
@@ -1151,61 +1166,74 @@ fun MediaPosterCard(
             .background(ElevatedCardSurface)
             .testTag("media_card_${item.id}")
     ) {
-        ArtworkImage(
+        CinemaPosterImage(
             url = item.logoUrl,
-            fallbackRes = fallbackDrawableFor(item.contentType, item.id.toInt()),
-            contentDescription = displayTitle,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
+            title = cleaned.displayTitle,
+            seedKey = "${item.id}_${cleaned.displayTitle}",
+            isWidescreen = isWidescreen,
+            badge = cleaned.prefixBadge ?: qualityBadge.takeIf { it.startsWith("4K") },
             isChannelLogoStyle = item.contentType == ContentType.LIVE_TV,
-            maxDecodeWidthPx = if (isWidescreen) 420 else 300,
-            maxDecodeHeightPx = if (isWidescreen) 240 else 450
+            maxDecodeWidthPx = if (isWidescreen) 520 else 360,
+            maxDecodeHeightPx = if (isWidescreen) 292 else 540,
+            modifier = Modifier.fillMaxSize()
         )
 
-        // Deep cinematic bottom vignette so movie/series/channel name is ALWAYS clearly legible on every card
+        // Subtle bottom cinematic scrim for crisp couch-distance legibility
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to ObsidianBlack.copy(alpha = 0.28f),
-                            0.38f to Color.Transparent,
-                            0.72f to ObsidianBlack.copy(alpha = 0.72f),
-                            1.0f to ObsidianBlack.copy(alpha = 0.96f)
+                            0.0f to Color.Transparent,
+                            0.48f to Color.Transparent,
+                            0.74f to ObsidianBlack.copy(alpha = 0.68f),
+                            1.0f to ObsidianBlack.copy(alpha = 0.94f)
                         )
                     )
                 )
         )
 
-        // Top-left Crimson "S" monogram badge
-        Text(
-            text = "S",
-            fontFamily = OutfitDisplayFamily,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 15.sp,
-            color = NetflixCrimson,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(horizontal = 7.dp, vertical = 4.dp)
-        )
+        // Subtle top-left prefix badge (only when a messy IPTV prefix was stripped, e.g. EN / 24/7)
+        val topLeftBadge = cleaned.prefixBadge?.takeUnless { it.equals("24/7", ignoreCase = true) && isLiveLike }
+        if (!topLeftBadge.isNullOrBlank() && item.logoUrl.isNotBlank()) {
+            Surface(
+                color = ObsidianBlack.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(1.dp, GlassBorder),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(7.dp)
+            ) {
+                Text(
+                    text = topLeftBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 9.5.sp,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = PureWhite.copy(alpha = 0.88f),
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+        }
 
-        // Top-right badge (LIVE / LOCKED)
+        // Top-right badge (LOCKED / Favorite star / LIVE for Live TV & 24/7 movie channels)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isLocked) {
                 Surface(
-                    color = ObsidianBlack.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(4.dp),
+                    color = ObsidianBlack.copy(alpha = 0.86f),
+                    shape = RoundedCornerShape(5.dp),
                     border = BorderStroke(1.dp, NetflixCrimson)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -1217,22 +1245,23 @@ fun MediaPosterCard(
                         )
                         Text(
                             text = "PIN",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = PureWhite
                         )
                     }
                 }
-            } else if (item.contentType == ContentType.LIVE_TV) {
-                if (onToggleFavorite != null || isFavorite) {
+            } else if (isLiveLike) {
+                if (item.contentType == ContentType.LIVE_TV && (onToggleFavorite != null || isFavorite)) {
                     Surface(
                         color = ObsidianBlack.copy(alpha = 0.72f),
                         shape = CircleShape,
                         border = BorderStroke(
                             1.dp,
-                            if (isFavorite) Color(0xFFFFD54F) else PureWhite.copy(alpha = 0.25f)
+                            if (isFavorite) GoldAccent else PureWhite.copy(alpha = 0.24f)
                         ),
                         modifier = Modifier
-                            .size(26.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
                             .focusProperties { canFocus = false }
                             .then(
                                 if (onToggleFavorite != null) {
@@ -1253,9 +1282,8 @@ fun MediaPosterCard(
                     }
                 }
                 Surface(
-                    color = LivePulseRed.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(0.75.dp, PureWhite.copy(alpha = 0.25f))
+                    color = LivePulseRed,
+                    shape = RoundedCornerShape(5.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1269,8 +1297,12 @@ fun MediaPosterCard(
                                 .background(PureWhite)
                         )
                         Text(
-                            text = if (item.channelNumber > 0) "CH ${item.channelNumber}" else "LIVE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.5.sp,
+                                letterSpacing = 0.5.sp
+                            ),
                             color = PureWhite
                         )
                     }
@@ -1278,58 +1310,46 @@ fun MediaPosterCard(
             }
         }
 
-        // Always-visible Movie / Series / Channel Name + Subtitle overlay at card bottom
-        val cardSubtitle = subtitleOverride?.takeIf { it.isNotBlank() }
-            ?: when (item.contentType) {
-                ContentType.LIVE_TV -> item.groupTitle
-                ContentType.MOVIE -> listOf(item.year, item.groupTitle).filter { it.isNotBlank() }.joinToString(" · ")
-                ContentType.SERIES -> item.groupTitle
-            }
-
+        // Clean bottom title + max 1-line non-redundant subtitle (Year · Quality or Resume)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 9.dp, vertical = 9.dp)
+                .padding(start = 10.dp, end = 10.dp, bottom = if (showProgress && item.progressFraction > 0.01f) 12.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
+                text = cleaned.displayTitle,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = PureWhite,
-                maxLines = 2,
+                maxLines = if (isWidescreen) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (cardSubtitle.isNotBlank()) {
                 Text(
                     text = cardSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverText.copy(alpha = 0.86f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // Continue Watching Crimson Gradient Progress Bar
+        // Continue Watching thin cinema-red progress bar at bottom edge
         if (showProgress && item.progressFraction > 0.01f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(4.dp)
+                    .height(3.5.dp)
                     .background(PureWhite.copy(alpha = 0.22f))
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(item.progressFraction)
-                        .clip(RoundedCornerShape(topEnd = 999.dp, bottomEnd = 999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(CrimsonBright, NetflixCrimson)
-                            )
-                        )
+                        .background(NetflixCrimson)
                 )
             }
         }

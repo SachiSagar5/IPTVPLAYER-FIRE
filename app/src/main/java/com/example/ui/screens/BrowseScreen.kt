@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,17 +28,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +57,9 @@ import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
 import com.example.ui.components.BrowsePageSkeleton
+import com.example.ui.components.CinemaCategoryFilterBar
+import com.example.ui.components.CinemaDisplayHelper
+import com.example.ui.components.CinemaHeroStage
 import com.example.ui.components.MacPortalProgressCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetflixHeroBillboard
@@ -78,7 +84,9 @@ import com.example.ui.theme.SilverText
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.StreamFlixUiState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun BrowseScreen(
@@ -104,7 +112,7 @@ fun BrowseScreen(
     onNavigateToLiveTab: (VistaarLiveTab) -> Unit = {},
     modifier: Modifier = Modifier,
     screenHeight: Dp = 540.dp,
-    topOverlay: (@Composable () -> Unit)? = null
+    topOverlay: (@Composable (isScrolled: Boolean) -> Unit)? = null
 ) {
     val destination = uiState.currentDestination
     val hiddenCategories = uiState.settings.hiddenCategories
@@ -160,15 +168,17 @@ fun BrowseScreen(
         if (cat.isNullOrBlank()) visibleSeriesGroups else visibleSeriesGroups.filter { it.groupTitle == cat }
     }
 
+    val isCinemaTab = destination == AppDestination.MOVIES || destination == AppDestination.SERIES
+
     val heroHeight = remember(isWideScreen, screenHeight, destination) {
         if (isWideScreen) {
-            if (destination == AppDestination.HOME) {
-                (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
-            } else {
-                (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
+            when (destination) {
+                AppDestination.MOVIES, AppDestination.SERIES -> (screenHeight * 0.56f).coerceIn(330.dp, 420.dp)
+                AppDestination.HOME -> (screenHeight * 0.56f).coerceIn(270.dp, 330.dp)
+                else -> (screenHeight * 0.46f).coerceIn(244.dp, 290.dp)
             }
         } else {
-            450.dp
+            if (isCinemaTab) 420.dp else 450.dp
         }
     }
 
@@ -180,8 +190,8 @@ fun BrowseScreen(
     }
 
     if (!uiState.isCatalogLoaded || (uiState.isImportingPlaylist && isCurrentTabEmpty)) {
-        Column(modifier = modifier.fillMaxSize()) {
-            topOverlay?.invoke()
+        Column(modifier = modifier.fillMaxSize().background(ObsidianBlack)) {
+            topOverlay?.invoke(false)
             BrowsePageSkeleton(
                 isWideScreen = isWideScreen,
                 heroHeight = heroHeight,
@@ -194,8 +204,8 @@ fun BrowseScreen(
     }
 
     if (isCurrentTabEmpty) {
-        Column(modifier = modifier.fillMaxSize()) {
-            topOverlay?.invoke()
+        Column(modifier = modifier.fillMaxSize().background(ObsidianBlack)) {
+            topOverlay?.invoke(false)
             EmptyCatalogView(
                 destination = destination,
                 hasAnyCatalogItems = uiState.allItems.isNotEmpty(),
@@ -208,13 +218,47 @@ fun BrowseScreen(
         return
     }
 
-    val defaultHeroItem = remember(filteredItems, filteredSeries, destination, uiState.settings.kidsModeEnabled) {
-        val pool = if (destination == AppDestination.SERIES) {
-            filteredSeries.map { it.primaryEpisode }
+    // For Movies & Series, strictly filter Hero candidates to verified VOD titles (no Live TV / 24-7 / 504P)
+    val cinemaHeroCandidates = remember(
+        visibleScopedItems,
+        filteredItems,
+        uiState.selectedCategoryFilter,
+        destination,
+        uiState.settings.kidsModeEnabled
+    ) {
+        if (!isCinemaTab) {
+            emptyList()
         } else {
-            filteredItems
+            val candidatePool = if (!uiState.selectedCategoryFilter.isNullOrBlank() &&
+                filteredItems.any { !CinemaDisplayHelper.is24x7Channel(it) && !CinemaDisplayHelper.isLowResStream(it) }
+            ) {
+                filteredItems
+            } else {
+                visibleScopedItems
+            }
+            CinemaDisplayHelper.selectFeaturedHeroCandidates(
+                items = candidatePool,
+                destination = destination,
+                isItemLocked = isItemLocked,
+                maxCount = 5
+            )
         }
-        pool.firstOrNull { !isItemLocked(it) } ?: pool.firstOrNull() ?: uiState.allItems.first()
+    }
+    var activeCinemaHeroId by remember(destination, uiState.selectedCategoryFilter) {
+        mutableStateOf<Long?>(null)
+    }
+
+    val defaultHeroItem = remember(filteredItems, filteredSeries, cinemaHeroCandidates, destination, uiState.settings.kidsModeEnabled) {
+        if (isCinemaTab && cinemaHeroCandidates.isNotEmpty()) {
+            cinemaHeroCandidates.first()
+        } else {
+            val pool = if (destination == AppDestination.SERIES) {
+                filteredSeries.map { it.primaryEpisode }
+            } else {
+                filteredItems
+            }
+            pool.firstOrNull { !isItemLocked(it) } ?: pool.firstOrNull() ?: uiState.allItems.first()
+        }
     }
 
     val focusedSpotlightMatchesTab = uiState.focusedSpotlightItem?.let { focused ->
@@ -226,7 +270,11 @@ fun BrowseScreen(
         }
     } ?: false
 
-    val heroItem = if (isWideScreen && focusedSpotlightMatchesTab && uiState.focusedSpotlightItem != null) {
+    val heroItem = if (isCinemaTab) {
+        cinemaHeroCandidates.firstOrNull { it.id == activeCinemaHeroId }
+            ?: cinemaHeroCandidates.firstOrNull()
+            ?: defaultHeroItem
+    } else if (isWideScreen && focusedSpotlightMatchesTab && uiState.focusedSpotlightItem != null) {
         uiState.focusedSpotlightItem
     } else {
         defaultHeroItem
@@ -292,6 +340,12 @@ fun BrowseScreen(
     }
 
     val listState = rememberLazyListState()
+    val isHeaderScrolled by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 36
+        }
+    }
+    val rowScrollScope = rememberCoroutineScope()
     val cardFocusRegistry = remember(destination) { mutableMapOf<String, FocusRequester>() }
     var lastNavigatedCardKey by remember(destination) { mutableStateOf<String?>(null) }
 
@@ -320,85 +374,123 @@ fun BrowseScreen(
         wasOverlayActive = isOverlayActive
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(ObsidianBlack)
     ) {
-        if (uiState.settings.parentalEnabled) {
-            item(key = "parental_banner", contentType = "banner") {
-                Surface(
-                    onClick = onToggleUnlockSession,
-                    color = if (uiState.settings.kidsModeEnabled) KidsBlue.copy(alpha = 0.16f) else ElevatedCardSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (uiState.isParentalSessionUnlocked) MatchGreen else if (uiState.settings.kidsModeEnabled) KidsBlue else NetflixCrimson
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp)
-                        .testTag("parental_status_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                uiState.isParentalSessionUnlocked -> StreamFlixIcons.LockOpen
-                                uiState.settings.kidsModeEnabled -> StreamFlixIcons.ChildCare
-                                else -> Icons.Filled.Lock
-                            },
-                            contentDescription = null,
-                            tint = when {
-                                uiState.isParentalSessionUnlocked -> MatchGreen
-                                uiState.settings.kidsModeEnabled -> KidsBlue
-                                else -> NetflixCrimson
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = when {
-                                uiState.isParentalSessionUnlocked -> "Parental Controls temporarily unlocked · Select to re-lock"
-                                uiState.settings.kidsModeEnabled -> "Kids Safe Mode active · Non-kids titles require PIN"
-                                else -> "Parental Controls active · Restricted categories require PIN"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PureWhite,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+        // 5–6 portrait cards per 16:9 viewport for comfortable 10-foot couch scannability
+        val posterCardWidth = remember(maxWidth, isWideScreen) {
+            if (isWideScreen) {
+                ((maxWidth - 48.dp - 64.dp) / 5.3f).coerceIn(148.dp, 214.dp)
+            } else {
+                138.dp
+            }
+        }
+        val landscapeCardWidth = remember(maxWidth, isWideScreen) {
+            if (isWideScreen) {
+                ((maxWidth - 48.dp - 42.dp) / 3.7f).coerceIn(220.dp, 286.dp)
+            } else {
+                232.dp
             }
         }
 
-        // Full-Bleed Crimson-Framed Cinematic Hero Stage
-        item(key = "hero_billboard", contentType = "hero") {
-            NetflixHeroBillboard(
-                item = heroItem,
-                isLocked = isItemLocked(heroItem),
-                isWideScreen = isWideScreen,
-                heroHeight = heroHeight,
-                spotlightPreviews = spotlightPreviews,
-                spotlightLabel = spotlightLabel,
-                onPreviewFocused = { preview -> onCardFocused(preview) },
-                onPreviewClick = { preview ->
-                    if (preview.contentType == ContentType.LIVE_TV) {
-                        onPlayClick(preview)
-                    } else {
-                        onMediaClick(preview)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Full-Bleed Cinematic Hero Stage (top bar floats cleanly over this & turns frosted on scroll)
+            item(key = "hero_billboard", contentType = "hero") {
+                if (isCinemaTab) {
+                    CinemaHeroStage(
+                        candidates = cinemaHeroCandidates,
+                        activeItem = heroItem,
+                        isLocked = isItemLocked(heroItem),
+                        isWideScreen = isWideScreen,
+                        heroHeight = heroHeight,
+                        onSelectHeroItem = { selected ->
+                            activeCinemaHeroId = selected.id
+                            onCardFocused(selected)
+                        },
+                        onPlay = { onPlayClick(it) },
+                        onToggleWatchlist = { onToggleWatchlist(it) },
+                        onOpenDetails = { onInfoClick(it) }
+                    )
+                } else {
+                    NetflixHeroBillboard(
+                        item = heroItem,
+                        isLocked = isItemLocked(heroItem),
+                        isWideScreen = isWideScreen,
+                        heroHeight = heroHeight,
+                        spotlightPreviews = spotlightPreviews,
+                        spotlightLabel = spotlightLabel,
+                        onPreviewFocused = { preview -> onCardFocused(preview) },
+                        onPreviewClick = { preview ->
+                            if (preview.contentType == ContentType.LIVE_TV) {
+                                onPlayClick(preview)
+                            } else {
+                                onMediaClick(preview)
+                            }
+                        },
+                        topOverlay = null,
+                        onPlay = { onPlayClick(heroItem) },
+                        onToggleWatchlist = { onToggleWatchlist(heroItem) },
+                        onOpenDetails = { onInfoClick(heroItem) },
+                        onLaunchExternal = { onExternalPlayClick(heroItem) }
+                    )
+                }
+            }
+
+            if (uiState.settings.parentalEnabled) {
+                item(key = "parental_banner", contentType = "banner") {
+                    Surface(
+                        onClick = onToggleUnlockSession,
+                        color = if (uiState.settings.kidsModeEnabled) KidsBlue.copy(alpha = 0.16f) else ElevatedCardSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isParentalSessionUnlocked) MatchGreen else if (uiState.settings.kidsModeEnabled) KidsBlue else NetflixCrimson
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 2.dp)
+                            .testTag("parental_status_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    uiState.isParentalSessionUnlocked -> StreamFlixIcons.LockOpen
+                                    uiState.settings.kidsModeEnabled -> StreamFlixIcons.ChildCare
+                                    else -> Icons.Filled.Lock
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    uiState.isParentalSessionUnlocked -> MatchGreen
+                                    uiState.settings.kidsModeEnabled -> KidsBlue
+                                    else -> NetflixCrimson
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = when {
+                                    uiState.isParentalSessionUnlocked -> "Parental Controls temporarily unlocked · Select to re-lock"
+                                    uiState.settings.kidsModeEnabled -> "Kids Safe Mode active · Non-kids titles require PIN"
+                                    else -> "Parental Controls active · Restricted categories require PIN"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = PureWhite,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                },
-                topOverlay = topOverlay,
-                onPlay = { onPlayClick(heroItem) },
-                onToggleWatchlist = { onToggleWatchlist(heroItem) },
-                onOpenDetails = { onInfoClick(heroItem) },
-                onLaunchExternal = { onExternalPlayClick(heroItem) }
-            )
-        }
+                }
+            }
 
         val activeSyncProgress = uiState.sourceSyncProgress
         if (uiState.isImportingPlaylist && activeSyncProgress != null) {
@@ -459,100 +551,17 @@ fun BrowseScreen(
             }
         }
 
-        // Category Filter Chips Strip + Manage Groups Trigger
+        // Scrollable Category Filter Bar with smooth edge fade & far-right ghost Manage Groups button
         if (availableCategories.size > 1 || hiddenInScopeCount > 0) {
             item(key = "category_chips", contentType = "chips") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item(key = "manage_groups_chip") {
-                        FilterChip(
-                            selected = hiddenInScopeCount > 0 || pinnedCategories.isNotEmpty(),
-                            onClick = onOpenCategoryManager,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = StreamFlixIcons.Tune,
-                                    contentDescription = "Manage category groups",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    if (hiddenInScopeCount > 0) "Groups ($hiddenInScopeCount hidden)"
-                                    else "Manage Groups"
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = NetflixCrimson.copy(alpha = 0.24f),
-                                selectedLabelColor = PureWhite,
-                                selectedLeadingIconColor = NetflixCrimson,
-                                containerColor = ElevatedCardSurface,
-                                labelColor = PureWhite,
-                                iconColor = NetflixCrimson
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = hiddenInScopeCount > 0 || pinnedCategories.isNotEmpty(),
-                                borderColor = NetflixCrimson.copy(alpha = 0.6f),
-                                selectedBorderColor = NetflixCrimson
-                            ),
-                            modifier = Modifier.testTag("manage_groups_button")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = uiState.selectedCategoryFilter == null,
-                            onClick = { onSelectCategory(null) },
-                            label = { Text("All Categories") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = PureWhite,
-                                selectedLabelColor = ObsidianBlack,
-                                containerColor = ElevatedCardSurface,
-                                labelColor = SilverText
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = uiState.selectedCategoryFilter == null,
-                                borderColor = SubtleBorder
-                            ),
-                            modifier = Modifier.testTag("filter_cat_all")
-                        )
-                    }
-                    items(availableCategories, key = { "cat_$it" }, contentType = { "category_chip" }) { category ->
-                        val selected = uiState.selectedCategoryFilter == category
-                        val isPinned = category in pinnedCategories
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onSelectCategory(if (selected) null else category) },
-                            leadingIcon = if (isPinned) {
-                                {
-                                    Icon(
-                                        imageVector = StreamFlixIcons.PushPin,
-                                        contentDescription = "Pinned group",
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            label = { Text(category) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = PureWhite,
-                                selectedLabelColor = ObsidianBlack,
-                                selectedLeadingIconColor = ObsidianBlack,
-                                containerColor = ElevatedCardSurface,
-                                labelColor = SilverText,
-                                iconColor = androidx.compose.ui.graphics.Color(0xFFFFD54F)
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = if (isPinned) androidx.compose.ui.graphics.Color(0xFFFFD54F).copy(alpha = 0.5f) else SubtleBorder
-                            )
-                        )
-                    }
-                }
+                CinemaCategoryFilterBar(
+                    categories = availableCategories,
+                    selectedCategory = uiState.selectedCategoryFilter,
+                    pinnedCategories = pinnedCategories,
+                    hiddenCount = hiddenInScopeCount,
+                    onSelectCategory = onSelectCategory,
+                    onOpenCategoryManager = onOpenCategoryManager
+                )
             }
         }
 
@@ -609,11 +618,13 @@ fun BrowseScreen(
                         title = laneTitle,
                         badge = "RESUME"
                     )
+                    val cwRowState = rememberLazyListState()
                     LazyRow(
+                        state = cwRowState,
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(continueWatchingForTab, key = { "cw_${it.id}" }, contentType = { "widescreen_card" }) { item ->
+                        itemsIndexed(continueWatchingForTab, key = { _, it -> "cw_${it.id}" }, contentType = { _, _ -> "widescreen_card" }) { index, item ->
                             val cardKey = "cw_${item.id}"
                             val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                             val resumeLabel = buildString {
@@ -631,10 +642,12 @@ fun BrowseScreen(
                                 item = item,
                                 isLocked = isItemLocked(item),
                                 isWidescreen = true,
+                                cardWidth = landscapeCardWidth,
                                 showProgress = true,
                                 subtitleOverride = resumeLabel,
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
+                                    scrollCardIntoView(rowScrollScope, cwRowState, index)
                                     onCardFocused(item)
                                 },
                                 onClick = {
@@ -667,7 +680,8 @@ fun BrowseScreen(
                             MediaPosterCard(
                                 item = item,
                                 isLocked = isItemLocked(item),
-                                isWidescreen = item.contentType == ContentType.LIVE_TV,
+                                isWidescreen = item.contentType == ContentType.LIVE_TV || CinemaDisplayHelper.is24x7Channel(item),
+                                cardWidth = if (item.contentType == ContentType.LIVE_TV || CinemaDisplayHelper.is24x7Channel(item)) landscapeCardWidth else posterCardWidth,
                                 showProgress = item.hasResumePosition,
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
@@ -735,7 +749,8 @@ fun BrowseScreen(
                             MediaPosterCard(
                                 item = movie,
                                 isLocked = isItemLocked(movie),
-                                isWidescreen = false,
+                                isWidescreen = CinemaDisplayHelper.is24x7Channel(movie),
+                                cardWidth = if (CinemaDisplayHelper.is24x7Channel(movie)) landscapeCardWidth else posterCardWidth,
                                 showProgress = movie.hasResumePosition,
                                 subtitleOverride = if (movie.hasResumePosition) {
                                     "Resume ${movie.formattedResumeTime()}"
@@ -789,6 +804,7 @@ fun BrowseScreen(
                                 item = primaryEp,
                                 isLocked = isSeriesLocked(series),
                                 isWidescreen = false,
+                                cardWidth = posterCardWidth,
                                 showProgress = primaryEp.hasResumePosition,
                                 titleOverride = series.seriesName,
                                 subtitleOverride = subtitle,
@@ -848,27 +864,42 @@ fun BrowseScreen(
             }
         }
 
-        // Movies Category Swimlanes (shows progress bar & resume label if partially watched)
+        // Movies Category Swimlanes (24/7 channels use 16:9 landscape + LIVE badge; VOD movies use 2:3 portrait)
         if (destination == AppDestination.HOME || destination == AppDestination.MOVIES) {
             val movieEntries = if (destination == AppDestination.HOME) homeMovieGroups else groupedMovies
             movieEntries.forEach { (groupName, movies) ->
                 item(key = "movie_group_$groupName", contentType = "swimlane") {
+                    val is24x7Row = remember(groupName, movies) {
+                        groupName.contains("24/7", ignoreCase = true) ||
+                            groupName.contains("24x7", ignoreCase = true) ||
+                            movies.all { CinemaDisplayHelper.is24x7Channel(it) }
+                    }
+                    val cleanedGroupTitle = remember(groupName) { CinemaDisplayHelper.cleanCategoryLabel(groupName) }
+                    val rowState = rememberLazyListState()
                     Column {
                         NetflixSwimlaneHeader(
-                            title = groupName,
-                            badge = "${movies.size} FILMS"
+                            title = cleanedGroupTitle,
+                            badge = if (is24x7Row) "24/7 · ${movies.size} CH" else "${movies.size} FILMS"
                         )
                         LazyRow(
+                            state = rowState,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(movies, key = { "movie_${groupName}_${it.id}" }, contentType = { "poster_card" }) { movie ->
+                            itemsIndexed(
+                                items = movies,
+                                key = { _, it -> "movie_${groupName}_${it.id}" },
+                                contentType = { _, _ -> if (is24x7Row) "widescreen_card" else "poster_card" }
+                            ) { index, movie ->
                                 val cardKey = "movie_${groupName}_${movie.id}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
+                                val useLandscape = is24x7Row || CinemaDisplayHelper.is24x7Channel(movie)
                                 MediaPosterCard(
                                     item = movie,
                                     isLocked = isItemLocked(movie),
-                                    isWidescreen = false,
+                                    isWidescreen = useLandscape,
+                                    cardWidth = if (useLandscape) landscapeCardWidth else posterCardWidth,
+                                    rowGroupTitle = groupName,
                                     showProgress = movie.hasResumePosition,
                                     subtitleOverride = if (movie.hasResumePosition) {
                                         "Resume ${movie.formattedResumeTime()}"
@@ -877,6 +908,7 @@ fun BrowseScreen(
                                     },
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
+                                        scrollCardIntoView(rowScrollScope, rowState, index)
                                         onCardFocused(movie)
                                     },
                                     onClick = {
@@ -897,16 +929,23 @@ fun BrowseScreen(
             val seriesEntries = if (destination == AppDestination.HOME) homeSeriesGroups else groupedSeries
             seriesEntries.forEach { (groupName, shows) ->
                 item(key = "series_group_$groupName", contentType = "swimlane") {
+                    val cleanedGroupTitle = remember(groupName) { CinemaDisplayHelper.cleanCategoryLabel(groupName) }
+                    val rowState = rememberLazyListState()
                     Column {
                         NetflixSwimlaneHeader(
-                            title = groupName,
+                            title = cleanedGroupTitle,
                             badge = "${shows.size} SERIES"
                         )
                         LazyRow(
+                            state = rowState,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(shows, key = { "series_${groupName}_${it.seriesName}" }, contentType = { "poster_card" }) { series ->
+                            itemsIndexed(
+                                items = shows,
+                                key = { _, it -> "series_${groupName}_${it.seriesName}" },
+                                contentType = { _, _ -> "poster_card" }
+                            ) { index, series ->
                                 val cardKey = "series_${groupName}_${series.seriesName}"
                                 val cardRequester = rememberRegisteredFocusRequester(cardKey, cardFocusRegistry)
                                 val seasonCount = series.seasons.size
@@ -921,11 +960,14 @@ fun BrowseScreen(
                                     item = primaryEp,
                                     isLocked = isSeriesLocked(series),
                                     isWidescreen = false,
+                                    cardWidth = posterCardWidth,
+                                    rowGroupTitle = groupName,
                                     showProgress = primaryEp.hasResumePosition,
                                     titleOverride = series.seriesName,
                                     subtitleOverride = subtitle,
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
+                                        scrollCardIntoView(rowScrollScope, rowState, index)
                                         onCardFocused(primaryEp)
                                     },
                                     onClick = {
@@ -939,6 +981,32 @@ fun BrowseScreen(
                     }
                 }
             }
+        }
+        }
+
+        // Sticky Top Navigation Overlay transitioning from transparent over hero to dark glass on scroll
+        if (topOverlay != null) {
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                topOverlay(isHeaderScrolled)
+            }
+        }
+    }
+}
+
+private fun scrollCardIntoView(
+    scope: CoroutineScope,
+    listState: LazyListState,
+    index: Int
+) {
+    val visible = listState.layoutInfo.visibleItemsInfo
+    val info = visible.firstOrNull { it.index == index }
+    val viewportEnd = listState.layoutInfo.viewportEndOffset
+    val isPartiallyClipped = info == null ||
+        info.offset < listState.layoutInfo.viewportStartOffset ||
+        (info.offset + info.size) > viewportEnd
+    if (isPartiallyClipped) {
+        scope.launch {
+            runCatching { listState.animateScrollToItem(index) }
         }
     }
 }

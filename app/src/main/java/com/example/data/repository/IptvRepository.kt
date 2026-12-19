@@ -756,6 +756,9 @@ class IptvRepository(
     suspend fun updateProfile(profile: UserProfile) = settingsStore.updateProfile(profile)
     suspend fun deleteProfile(profileId: String) = settingsStore.deleteProfile(profileId)
     suspend fun setAutoRefreshIntervalHours(hours: Int) = settingsStore.setAutoRefreshIntervalHours(hours)
+    suspend fun setUpdateRepoSlug(slug: String) = settingsStore.setUpdateRepoSlug(slug)
+    suspend fun setAutoCheckUpdates(enabled: Boolean) = settingsStore.setAutoCheckUpdates(enabled)
+    suspend fun setSkippedUpdateTag(tag: String) = settingsStore.setSkippedUpdateTag(tag)
     fun verifyPin(rawPin: String, storedHash: String): Boolean = settingsStore.verifyPin(rawPin, storedHash)
 
     private fun PlaylistEntity.toStalkerCredentials() = StalkerCredentials(

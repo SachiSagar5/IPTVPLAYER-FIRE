@@ -29,8 +29,13 @@ import com.example.data.network.PhoneCredentialSyncServer
 import com.example.data.network.PhoneSyncedMacCredentials
 import com.example.data.network.QrSyncSessionState
 import com.example.data.repository.IptvRepository
+import android.content.Context
+import com.example.BuildConfig
 import com.example.data.stalker.StalkerPortalClient
+import com.example.data.update.AppUpdateState
+import com.example.data.update.GitAppUpdater
 import com.example.player.ExternalPlayerLauncher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -132,7 +137,9 @@ data class StreamFlixUiState(
     val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
     val jioTvAvailability: JioTvAvailabilityState = JioTvAvailabilityState(),
     val statusMessage: String? = null,
-    val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList()
+    val availableExternalPlayers: List<ExternalPlayerInfo> = emptyList(),
+    val updateState: AppUpdateState = AppUpdateState.Idle,
+    val showUpdateDialog: Boolean = false
 ) {
     val continueWatchingMovies: List<MediaItemEntity>
         get() = continueWatching.filter { it.contentType == ContentType.MOVIE }
@@ -182,7 +189,9 @@ private data class LocalInteractionState(
     val jioTvError: String? = null,
     val jioTvPlaybackError: JioTvPlaybackErrorState? = null,
     val jioTvAvailability: JioTvAvailabilityState = JioTvAvailabilityState(),
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val updateState: AppUpdateState = AppUpdateState.Idle,
+    val showUpdateDialog: Boolean = false
 )
 
 class StreamFlixViewModel(application: Application) : AndroidViewModel(application) {
@@ -327,7 +336,9 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
             jioTvPlaybackError = local.jioTvPlaybackError,
             jioTvAvailability = local.jioTvAvailability,
             statusMessage = local.statusMessage,
-            availableExternalPlayers = players
+            availableExternalPlayers = players,
+            updateState = local.updateState,
+            showUpdateDialog = local.showUpdateDialog
         )
     }.stateIn(
         scope = viewModelScope,
@@ -366,6 +377,18 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                         statusMessage = "Auto-refreshed $refreshed source${if (refreshed > 1) "s" else ""} in the background."
                     )
                 }
+            }
+        }
+        // Silent GitHub Releases auto-update check on startup when configured
+        viewModelScope.launch {
+            delay(5_500L)
+            val currentSettings = runCatching { repository.settings.first() }.getOrNull() ?: return@launch
+            if (currentSettings.autoCheckUpdates && currentSettings.updateRepoSlug.isNotBlank()) {
+                checkForAppUpdateInternal(
+                    repoInput = currentSettings.updateRepoSlug,
+                    silentIfUpToDate = true,
+                    respectSkippedTag = currentSettings.skippedUpdateTag
+                )
             }
         }
     }
@@ -2121,6 +2144,293 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
         }
+    }
+
+    // ---- GitHub Releases In-Place Auto-Update ----
+
+    private var appUpdateJob: Job? = null
+
+    fun saveUpdateRepo(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            viewModelScope.launch {
+                repository.setUpdateRepoSlug("")
+                repository.setSkippedUpdateTag("")
+                localState.update {
+                    it.copy(
+                        updateState = AppUpdateState.Idle,
+                        statusMessage = "GitHub update repository cleared."
+                    )
+                }
+            }
+            return
+        }
+        val slug = GitAppUpdater.parseGitHubRepoSlug(trimmed)
+        if (slug == null) {
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.Error("Enter a valid GitHub repo (example: owner/repo or https://github.com/owner/repo)."),
+                    statusMessage = "Invalid GitHub repository format."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.setUpdateRepoSlug(slug)
+            repository.setSkippedUpdateTag("")
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.Idle,
+                    statusMessage = "Saved update repo: $slug"
+                )
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAutoCheckUpdates(enabled)
+        }
+    }
+
+    fun checkForAppUpdate(
+        silentIfUpToDate: Boolean = false,
+        overrideRepoInput: String? = null
+    ) {
+        val repoRaw = (overrideRepoInput ?: uiState.value.settings.updateRepoSlug).trim()
+        if (repoRaw.isEmpty()) {
+            if (!silentIfUpToDate) {
+                localState.update {
+                    it.copy(
+                        updateState = AppUpdateState.Error("Enter your GitHub repository (owner/repo) first.")
+                    )
+                }
+            }
+            return
+        }
+        val slug = GitAppUpdater.parseGitHubRepoSlug(repoRaw)
+        if (slug == null) {
+            if (!silentIfUpToDate) {
+                localState.update {
+                    it.copy(
+                        updateState = AppUpdateState.Error("Enter a valid GitHub repo (example: owner/repo).")
+                    )
+                }
+            }
+            return
+        }
+        if (appUpdateJob?.isActive == true) return
+        appUpdateJob = viewModelScope.launch {
+            if (overrideRepoInput != null && slug != uiState.value.settings.updateRepoSlug) {
+                repository.setUpdateRepoSlug(slug)
+            }
+            checkForAppUpdateInternal(
+                repoInput = slug,
+                silentIfUpToDate = silentIfUpToDate,
+                respectSkippedTag = if (silentIfUpToDate) uiState.value.settings.skippedUpdateTag else ""
+            )
+        }
+    }
+
+    private suspend fun checkForAppUpdateInternal(
+        repoInput: String,
+        silentIfUpToDate: Boolean,
+        respectSkippedTag: String
+    ) {
+        if (!silentIfUpToDate) {
+            localState.update { it.copy(updateState = AppUpdateState.Checking) }
+        }
+        val result = GitAppUpdater.checkForUpdate(
+            repoInput = repoInput,
+            currentVersionName = BuildConfig.VERSION_NAME
+        )
+        result.fold(
+            onSuccess = { release ->
+                if (release == null) {
+                    if (!silentIfUpToDate) {
+                        localState.update {
+                            it.copy(
+                                updateState = AppUpdateState.UpToDate(BuildConfig.VERSION_NAME),
+                                statusMessage = "You're on the latest version (v${BuildConfig.VERSION_NAME})."
+                            )
+                        }
+                    }
+                } else if (silentIfUpToDate && release.tagName == respectSkippedTag) {
+                    localState.update { it.copy(updateState = AppUpdateState.Idle) }
+                } else {
+                    localState.update {
+                        it.copy(
+                            updateState = AppUpdateState.UpdateAvailable(release),
+                            showUpdateDialog = true
+                        )
+                    }
+                }
+            },
+            onFailure = { err ->
+                if (!silentIfUpToDate) {
+                    localState.update {
+                        it.copy(
+                            updateState = AppUpdateState.Error(
+                                err.localizedMessage ?: "Unable to check for updates."
+                            )
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    fun downloadAndInstallUpdate(context: Context) {
+        val currentState = localState.value.updateState
+        val release = when (currentState) {
+            is AppUpdateState.UpdateAvailable -> currentState.release
+            is AppUpdateState.Error -> currentState.release
+            is AppUpdateState.ReadyToInstall -> {
+                installDownloadedUpdate(context)
+                return
+            }
+            is AppUpdateState.PermissionRequired -> {
+                installDownloadedUpdate(context)
+                return
+            }
+            else -> return
+        } ?: return
+
+        if (appUpdateJob?.isActive == true) return
+        val appContext = context.applicationContext
+        appUpdateJob = viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.Downloading(
+                        release = release,
+                        progress = if (release.apkSizeBytes > 0L) 0f else -1f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes
+                    ),
+                    showUpdateDialog = true
+                )
+            }
+            val downloadResult = GitAppUpdater.downloadApk(
+                release = release,
+                cacheDir = appContext.cacheDir
+            ) { progress, downloaded, total ->
+                localState.update { state ->
+                    state.copy(
+                        updateState = AppUpdateState.Downloading(
+                            release = release,
+                            progress = progress,
+                            downloadedBytes = downloaded,
+                            totalBytes = total
+                        )
+                    )
+                }
+            }
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    if (!GitAppUpdater.canRequestPackageInstalls(appContext)) {
+                        localState.update {
+                            it.copy(
+                                updateState = AppUpdateState.PermissionRequired(release, apkFile),
+                                showUpdateDialog = true
+                            )
+                        }
+                    } else {
+                        localState.update {
+                            it.copy(
+                                updateState = AppUpdateState.ReadyToInstall(release, apkFile),
+                                showUpdateDialog = true
+                            )
+                        }
+                        GitAppUpdater.launchApkInstaller(appContext, apkFile).onFailure { err ->
+                            localState.update {
+                                it.copy(
+                                    updateState = AppUpdateState.Error(
+                                        message = err.localizedMessage ?: "Could not open Android installer.",
+                                        release = release
+                                    )
+                                )
+                            }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    localState.update {
+                        it.copy(
+                            updateState = AppUpdateState.Error(
+                                message = err.localizedMessage ?: "Failed to download update APK.",
+                                release = release
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context) {
+        val appContext = context.applicationContext
+        val pair = when (val state = localState.value.updateState) {
+            is AppUpdateState.ReadyToInstall -> state.release to state.apkFile
+            is AppUpdateState.PermissionRequired -> state.release to state.apkFile
+            else -> return
+        }
+        val (release, apkFile) = pair
+        if (!GitAppUpdater.canRequestPackageInstalls(appContext)) {
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.PermissionRequired(release, apkFile),
+                    showUpdateDialog = true
+                )
+            }
+            return
+        }
+        localState.update {
+            it.copy(
+                updateState = AppUpdateState.ReadyToInstall(release, apkFile),
+                showUpdateDialog = true
+            )
+        }
+        GitAppUpdater.launchApkInstaller(appContext, apkFile).onFailure { err ->
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.Error(
+                        message = err.localizedMessage ?: "Could not launch package installer.",
+                        release = release
+                    )
+                )
+            }
+        }
+    }
+
+    fun onUnknownAppsPermissionResult(context: Context) {
+        val state = localState.value.updateState
+        if (state is AppUpdateState.PermissionRequired || state is AppUpdateState.ReadyToInstall) {
+            if (GitAppUpdater.canRequestPackageInstalls(context)) {
+                installDownloadedUpdate(context)
+            }
+        }
+    }
+
+    fun skipUpdateVersion(tag: String) {
+        viewModelScope.launch {
+            repository.setSkippedUpdateTag(tag)
+            localState.update {
+                it.copy(
+                    updateState = AppUpdateState.Idle,
+                    showUpdateDialog = false,
+                    statusMessage = "Skipped update $tag."
+                )
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        localState.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        if (localState.value.updateState is AppUpdateState.Downloading) return
+        localState.update { it.copy(showUpdateDialog = false) }
     }
 
     private data class CatalogSnapshot(

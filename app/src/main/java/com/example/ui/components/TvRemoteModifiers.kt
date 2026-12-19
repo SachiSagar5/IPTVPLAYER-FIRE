@@ -16,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -83,10 +84,10 @@ fun KeyEvent.isConfirmKey(): Boolean =
  * - Full D-Pad Center / Enter / Gamepad A remote key click handling
  */
 fun Modifier.netflixTvFocusable(
-    shape: Shape = RoundedCornerShape(8.dp),
-    focusedScale: Float = 1.08f,
-    focusedBorderWidth: Dp = 2.5.dp,
-    unfocusedBorderColor: Color = SubtleBorder.copy(alpha = 0.45f),
+    shape: Shape = RoundedCornerShape(10.dp),
+    focusedScale: Float = 1.06f,
+    focusedBorderWidth: Dp = 2.dp,
+    unfocusedBorderColor: Color = SubtleBorder,
     focusedBorderColor: Color = PureWhite,
     glowColor: Color = NetflixCrimson,
     onFocused: (() -> Unit)? = null,
@@ -105,7 +106,7 @@ fun Modifier.netflixTvFocusable(
         label = "tv_focus_shadow"
     )
     val borderWidth by animateDpAsState(
-        targetValue = if (isFocused) focusedBorderWidth else 0.75.dp,
+        targetValue = if (isFocused) focusedBorderWidth else 1.dp,
         animationSpec = NetflixSmoothMotion.focusSpring(),
         label = "tv_focus_border"
     )
@@ -121,12 +122,13 @@ fun Modifier.netflixTvFocusable(
             ambientShadowColor = glowColor
             spotShadowColor = glowColor
         }
-        .clip(shape)
         .border(
             width = borderWidth,
             color = if (isFocused) focusedBorderColor else unfocusedBorderColor,
             shape = shape
         )
+        .padding(if (isFocused) 2.dp else 0.dp)
+        .clip(shape)
         .onFocusChanged { state ->
             val nowFocused = state.isFocused
             if (nowFocused && !isFocused) {

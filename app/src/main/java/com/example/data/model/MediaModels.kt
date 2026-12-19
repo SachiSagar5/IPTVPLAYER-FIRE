@@ -204,7 +204,10 @@ data class AppSettings(
     val hiddenCategories: Set<String> = emptySet(),
     val pinnedCategories: List<String> = emptyList(),
     val autoPlayNextEpisode: Boolean = true,
-    val autoRefreshIntervalHours: Int = 24
+    val autoRefreshIntervalHours: Int = 24,
+    val updateRepoSlug: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val skippedUpdateTag: String = ""
 ) {
     val hasPinConfigured: Boolean get() = parentalPinHash.isNotEmpty()
     val activeProfile: UserProfile

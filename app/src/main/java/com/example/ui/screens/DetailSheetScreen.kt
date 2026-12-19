@@ -70,30 +70,30 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.ContentType
 import com.example.data.model.MediaItemEntity
 import com.example.data.model.SeriesGroup
-import com.example.ui.components.ArtworkImage
+import com.example.ui.components.CinemaDisplayHelper
+import com.example.ui.components.CinemaPosterImage
 import com.example.ui.components.EpisodeRowSkeleton
 import com.example.ui.components.StreamFlixIcons
-import com.example.ui.components.fallbackDrawableFor
 import com.example.ui.components.netflixTvFocusable
 import com.example.ui.components.rememberRegisteredFocusRequester
 import com.example.ui.components.rememberShimmerBrush
 import com.example.ui.theme.OutfitDisplayFamily
-import com.example.ui.theme.CharcoalSurface
 import com.example.ui.theme.ElevatedCardSurface
+import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.HighCardSurface
+import com.example.ui.theme.InactivePillGlass
 import com.example.ui.theme.LivePulseRed
 import com.example.ui.theme.NetflixCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SilverText
-import com.example.ui.theme.SubtleBorder
 import kotlinx.coroutines.delay
 
-private val DetailCanvasBlack = Color(0xFF08080A)
-private val ActionSmokyGray = Color(0xFF424248)
-private val ActionSmokyFocused = Color(0xFF5B5B64)
-private val CastCardDark = Color(0xFF1A1A1E)
-private val CastRoleGray = Color(0xFF888892)
+private val DetailCanvasBlack = ObsidianBlack
+private val ActionSmokyGray = ElevatedCardSurface
+private val ActionSmokyFocused = HighCardSurface
+private val CastCardDark = ElevatedCardSurface
+private val CastRoleGray = SilverText.copy(alpha = 0.72f)
 
 internal data class DetailCreditMember(
     val name: String,
@@ -183,6 +183,10 @@ fun MediaDetailScreen(
     relatedItems: List<MediaItemEntity>,
     isPlayerOpen: Boolean,
     isItemLocked: (MediaItemEntity) -> Boolean,
+    preferredAudioMode: String = "auto",
+    preferredSubtitlesEnabled: Boolean = false,
+    onSelectAudioMode: (String) -> Unit = {},
+    onToggleSubtitles: (Boolean) -> Unit = {},
     onPlay: (MediaItemEntity) -> Unit,
     onPlayFromStart: (MediaItemEntity) -> Unit,
     onExternalPlay: (MediaItemEntity) -> Unit,
@@ -238,29 +242,40 @@ fun MediaDetailScreen(
             320.dp
         }
 
+        var useExternalSource by remember(item.id) { mutableStateOf(false) }
+        val qualityBadge = remember(item) { CinemaDisplayHelper.extractQualityBadge(item) }
+        val cleanedTitle = remember(item.title) { CinemaDisplayHelper.sanitizeMediaDisplayTitle(item.title) }
+        val cleanedGroup = remember(item.groupTitle) { CinemaDisplayHelper.cleanCategoryLabel(item.groupTitle) }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 56.dp)
         ) {
             item {
                 DetailHeroStage(
-                    title = item.title,
+                    title = cleanedTitle.displayTitle,
                     logoUrl = item.logoUrl,
                     contentType = item.contentType,
                     seed = item.id.toInt(),
                     year = item.year,
-                    rating = item.ratingLabel,
-                    groupTitle = item.groupTitle,
+                    rating = qualityBadge,
+                    groupTitle = cleanedGroup,
                     synopsis = cleanSynopsis,
                     isInWatchlist = item.isInWatchlist,
-                    playButtonText = if (hasResume) "Resume · ${item.formattedResumeTime()}" else "Play",
+                    playButtonText = when {
+                        useExternalSource -> "Open External"
+                        hasResume -> "Resume · ${item.formattedResumeTime()}"
+                        else -> "Watch Movie"
+                    },
                     resumeProgressFraction = if (hasResume) item.progressFraction else 0f,
                     resumeSummaryText = resumeMeta,
                     playButtonFocusRequester = playButtonFocusRequester,
                     heroHeight = heroHeight,
                     horizontalMargin = horizontalMargin,
                     isWide = isWide,
-                    onPlay = { onPlay(item) },
+                    onPlay = {
+                        if (useExternalSource) onExternalPlay(item) else onPlay(item)
+                    },
                     onStartOver = if (hasResume) {
                         { onPlayFromStart(item) }
                     } else {
@@ -269,6 +284,19 @@ fun MediaDetailScreen(
                     onExternalPlay = { onExternalPlay(item) },
                     onToggleWatchlist = { onToggleWatchlist(item) },
                     onBack = onBack
+                )
+            }
+
+            item {
+                DetailPlaybackSelectorsCard(
+                    qualityBadge = qualityBadge,
+                    useExternalSource = useExternalSource,
+                    preferredAudioMode = preferredAudioMode,
+                    preferredSubtitlesEnabled = preferredSubtitlesEnabled,
+                    onSelectExternalSource = { useExternalSource = it },
+                    onSelectAudioMode = onSelectAudioMode,
+                    onToggleSubtitles = onToggleSubtitles,
+                    horizontalMargin = horizontalMargin
                 )
             }
 
@@ -304,6 +332,10 @@ fun SeriesDetailScreen(
     isLoadingEpisodes: Boolean,
     isPlayerOpen: Boolean,
     isSeriesLocked: (SeriesGroup) -> Boolean = { false },
+    preferredAudioMode: String = "auto",
+    preferredSubtitlesEnabled: Boolean = false,
+    onSelectAudioMode: (String) -> Unit = {},
+    onToggleSubtitles: (Boolean) -> Unit = {},
     onPlayEpisode: (MediaItemEntity) -> Unit,
     onPlayEpisodeFromStart: (MediaItemEntity) -> Unit,
     onExternalPlayEpisode: (MediaItemEntity) -> Unit,
@@ -373,25 +405,30 @@ fun SeriesDetailScreen(
             320.dp
         }
 
+        var useExternalSource by remember(series.seriesName) { mutableStateOf(false) }
+        val qualityBadge = remember(primaryEp) { CinemaDisplayHelper.extractQualityBadge(primaryEp) }
+        val cleanedSeriesTitle = remember(series.seriesName) { CinemaDisplayHelper.sanitizeMediaDisplayTitle(series.seriesName) }
+        val cleanedSeriesGroup = remember(series.groupTitle) { CinemaDisplayHelper.cleanCategoryLabel(series.groupTitle) }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 56.dp)
         ) {
             item {
                 DetailHeroStage(
-                    title = series.seriesName,
+                    title = cleanedSeriesTitle.displayTitle,
                     logoUrl = series.posterUrl,
                     contentType = ContentType.SERIES,
                     seed = primaryEp.id.toInt(),
                     year = series.year,
-                    rating = series.ratingLabel,
-                    groupTitle = "${series.groupTitle} · ${seasonNumbers.size} Season${if (seasonNumbers.size == 1) "" else "s"}",
+                    rating = qualityBadge,
+                    groupTitle = "$cleanedSeriesGroup · ${seasonNumbers.size} Season${if (seasonNumbers.size == 1) "" else "s"}",
                     synopsis = cleanSynopsis,
                     isInWatchlist = series.isInWatchlist,
-                    playButtonText = if (hasResume) {
-                        "Resume S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
-                    } else {
-                        "Play S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
+                    playButtonText = when {
+                        useExternalSource -> "External S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
+                        hasResume -> "Resume S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
+                        else -> "Play S${primaryEp.seasonNumber} E${primaryEp.episodeNumber}"
                     },
                     resumeProgressFraction = if (hasResume) primaryEp.progressFraction else 0f,
                     resumeSummaryText = resumeMeta,
@@ -401,7 +438,7 @@ fun SeriesDetailScreen(
                     isWide = isWide,
                     onPlay = {
                         lastLaunchedKey = "series_header_play"
-                        onPlayEpisode(primaryEp)
+                        if (useExternalSource) onExternalPlayEpisode(primaryEp) else onPlayEpisode(primaryEp)
                     },
                     onStartOver = if (hasResume) {
                         {
@@ -414,6 +451,19 @@ fun SeriesDetailScreen(
                     onExternalPlay = { onExternalPlayEpisode(primaryEp) },
                     onToggleWatchlist = { onToggleWatchlist(series) },
                     onBack = onBack
+                )
+            }
+
+            item {
+                DetailPlaybackSelectorsCard(
+                    qualityBadge = qualityBadge,
+                    useExternalSource = useExternalSource,
+                    preferredAudioMode = preferredAudioMode,
+                    preferredSubtitlesEnabled = preferredSubtitlesEnabled,
+                    onSelectExternalSource = { useExternalSource = it },
+                    onSelectAudioMode = onSelectAudioMode,
+                    onToggleSubtitles = onToggleSubtitles,
+                    horizontalMargin = horizontalMargin
                 )
             }
 
@@ -534,11 +584,13 @@ fun SeriesDetailScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(ElevatedCardSurface)
                             ) {
-                                ArtworkImage(
+                                CinemaPosterImage(
                                     url = episode.logoUrl.ifBlank { series.posterUrl },
-                                    fallbackRes = fallbackDrawableFor(ContentType.SERIES, episode.id.toInt()),
-                                    contentDescription = episode.title,
-                                    contentScale = ContentScale.Crop,
+                                    title = episode.title,
+                                    seedKey = "ep_${episode.id}_${episode.title}",
+                                    isWidescreen = true,
+                                    maxDecodeWidthPx = 360,
+                                    maxDecodeHeightPx = 204,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 Box(
@@ -688,11 +740,13 @@ private fun DetailHeroStage(
                 .fillMaxWidth()
                 .height(heroHeight)
         ) {
-            ArtworkImage(
+            CinemaPosterImage(
                 url = logoUrl,
-                fallbackRes = fallbackDrawableFor(contentType, seed),
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
+                title = title,
+                seedKey = "${seed}_$title",
+                isWidescreen = true,
+                maxDecodeWidthPx = 1280,
+                maxDecodeHeightPx = 720,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -734,7 +788,7 @@ private fun DetailHeroStage(
                 modifier = Modifier
                     .statusBarsPadding()
                     .padding(horizontal = horizontalMargin, vertical = 14.dp)
-                    .size(40.dp)
+                    .size(48.dp)
                     .align(Alignment.TopStart)
                     .onFocusChanged { backFocused = it.isFocused }
                     .netflixTvFocusable(
@@ -951,7 +1005,7 @@ private fun DetailActionPill(
 
     Box(
         modifier = modifier
-            .height(42.dp)
+            .height(48.dp)
             .onFocusChanged { focused = it.isFocused }
             .netflixTvFocusable(
                 shape = RoundedCornerShape(6.dp),
@@ -1299,12 +1353,14 @@ private fun YouMayLikeLandscapeCard(
             .clip(RoundedCornerShape(10.dp))
             .background(CastCardDark)
     ) {
-        ArtworkImage(
+        CinemaPosterImage(
             url = logoUrl,
-            fallbackRes = fallbackDrawableFor(contentType, seed),
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
+            title = CinemaDisplayHelper.sanitizeMediaDisplayTitle(title).displayTitle,
+            seedKey = "${seed}_$title",
+            isWidescreen = true,
             isChannelLogoStyle = contentType == ContentType.LIVE_TV,
+            maxDecodeWidthPx = 520,
+            maxDecodeHeightPx = 292,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -1381,6 +1437,139 @@ private fun YouMayLikeLandscapeCard(
                         .background(NetflixCrimson)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailPlaybackSelectorsCard(
+    qualityBadge: String,
+    useExternalSource: Boolean,
+    preferredAudioMode: String,
+    preferredSubtitlesEnabled: Boolean,
+    onSelectExternalSource: (Boolean) -> Unit,
+    onSelectAudioMode: (String) -> Unit,
+    onToggleSubtitles: (Boolean) -> Unit,
+    horizontalMargin: Dp
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ElevatedCardSurface.copy(alpha = 0.90f),
+        border = BorderStroke(1.dp, GlassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalMargin, vertical = 10.dp)
+            .testTag("detail_playback_selectors")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "PLAYBACK OPTIONS",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                ),
+                color = SilverText.copy(alpha = 0.78f)
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item {
+                    DetailSelectorPill(
+                        label = "Built-in · $qualityBadge",
+                        selected = !useExternalSource,
+                        onClick = { onSelectExternalSource(false) },
+                        modifier = Modifier.testTag("detail_source_builtin")
+                    )
+                }
+                item {
+                    DetailSelectorPill(
+                        label = "External Player",
+                        selected = useExternalSource,
+                        onClick = { onSelectExternalSource(true) },
+                        modifier = Modifier.testTag("detail_source_external")
+                    )
+                }
+                item {
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                item {
+                    val nextAudio = when (preferredAudioMode) {
+                        "auto" -> "en"
+                        "en" -> "hi"
+                        "hi" -> "original"
+                        else -> "auto"
+                    }
+                    val audioLabel = when (preferredAudioMode) {
+                        "en" -> "Audio: English"
+                        "hi" -> "Audio: Hindi"
+                        "original" -> "Audio: Original"
+                        else -> "Audio: Auto"
+                    }
+                    DetailSelectorPill(
+                        label = audioLabel,
+                        selected = preferredAudioMode != "auto",
+                        onClick = { onSelectAudioMode(nextAudio) },
+                        modifier = Modifier.testTag("detail_audio_selector")
+                    )
+                }
+                item {
+                    DetailSelectorPill(
+                        label = if (preferredSubtitlesEnabled) "Subtitles: On" else "Subtitles: Off",
+                        selected = preferredSubtitlesEnabled,
+                        onClick = { onToggleSubtitles(!preferredSubtitlesEnabled) },
+                        modifier = Modifier.testTag("detail_subtitle_selector")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailSelectorPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = when {
+            selected -> PureWhite
+            focused -> PureWhite.copy(alpha = 0.16f)
+            else -> InactivePillGlass
+        },
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = when {
+                focused -> if (selected) NetflixCrimson else PureWhite
+                selected -> PureWhite
+                else -> GlassBorder
+            }
+        ),
+        modifier = modifier
+            .height(48.dp)
+            .onFocusChanged { focused = it.isFocused }
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) ObsidianBlack else SilverText,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
