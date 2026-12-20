@@ -70,7 +70,8 @@ class SettingsDataStore(private val context: Context) {
             pinnedCategories = parseStringList(prefs[Keys.PINNED_CATEGORIES_JSON]),
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT_EPISODE] ?: true,
             autoRefreshIntervalHours = prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] ?: 24,
-            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG] ?: "",
+            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.ifBlank { null }
+                ?: com.example.data.update.GitAppUpdater.DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: ""
         )
@@ -367,9 +368,8 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.PINNED_CATEGORIES_JSON] = serializeStringList(settings.pinnedCategories)
             prefs[Keys.AUTO_PLAY_NEXT_EPISODE] = settings.autoPlayNextEpisode
             prefs[Keys.AUTO_REFRESH_INTERVAL_HOURS] = settings.autoRefreshIntervalHours.coerceAtLeast(0)
-            if (settings.updateRepoSlug.isNotBlank()) {
-                prefs[Keys.UPDATE_REPO_SLUG] = settings.updateRepoSlug.trim()
-            }
+            prefs[Keys.UPDATE_REPO_SLUG] = settings.updateRepoSlug.trim()
+                .ifBlank { com.example.data.update.GitAppUpdater.DEFAULT_UPDATE_REPO_SLUG }
             prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
         }
     }

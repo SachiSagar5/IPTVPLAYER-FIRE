@@ -60,6 +60,9 @@ sealed interface AppUpdateState {
  */
 object GitAppUpdater {
 
+    const val DEFAULT_UPDATE_REPO_URL = "https://github.com/SachiSagar5/IPTVPLAYER-FIRE"
+    const val DEFAULT_UPDATE_REPO_SLUG = "SachiSagar5/IPTVPLAYER-FIRE"
+
     private const val DEFAULT_GITHUB_API_BASE = "https://api.github.com"
     private const val UPDATES_SUBDIR = "updates"
     private val REPO_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")

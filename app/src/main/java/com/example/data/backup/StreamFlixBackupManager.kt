@@ -280,7 +280,8 @@ object StreamFlixBackupManager {
                 pinnedCategories = readStringList(sObj.optJSONArray("pinnedCategories")),
                 autoPlayNextEpisode = sObj.optBoolean("autoPlayNextEpisode", true),
                 autoRefreshIntervalHours = sObj.optInt("autoRefreshIntervalHours", 24).coerceAtLeast(0),
-                updateRepoSlug = sObj.optString("updateRepoSlug", "").trim(),
+                updateRepoSlug = sObj.optString("updateRepoSlug", "").trim()
+                    .ifBlank { com.example.data.update.GitAppUpdater.DEFAULT_UPDATE_REPO_SLUG },
                 autoCheckUpdates = sObj.optBoolean("autoCheckUpdates", true)
             )
         } else {

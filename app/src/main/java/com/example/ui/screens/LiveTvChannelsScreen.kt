@@ -69,7 +69,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.jiotv.JioTvAvailabilityHelper
 import com.example.data.jiotv.JioTvAvailabilityState
 import com.example.data.jiotv.JioTvMetadata
@@ -1522,20 +1524,24 @@ private fun VistaarNumberedChannelRow(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(6.dp)
                 ) {
-                    if (channel.logoUrl.isNotBlank()) {
-                        SubcomposeAsyncImage(
-                            model = channel.logoUrl,
+                    var logoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
+                    if (channel.logoUrl.isNotBlank() && !logoFailed) {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val logoReq = remember(channel.logoUrl) {
+                            ImageRequest.Builder(ctx)
+                                .data(channel.logoUrl)
+                                .size(96, 96)
+                                .precision(Precision.INEXACT)
+                                .allowRgb565(true)
+                                .crossfade(120)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = logoReq,
                             contentDescription = channel.title,
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                            error = {
-                                Icon(
-                                    imageVector = StreamFlixIcons.LiveTv,
-                                    contentDescription = null,
-                                    tint = VistaarTextMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            onError = { logoFailed = true },
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Icon(

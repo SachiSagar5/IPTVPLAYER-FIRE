@@ -47,6 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -256,9 +259,9 @@ fun CinemaHeroStage(
     val qualityBadge = remember(activeItem) { CinemaDisplayHelper.extractQualityBadge(activeItem) }
     val runtimeBadge = remember(activeItem.durationMs) { CinemaDisplayHelper.formatDurationBadge(activeItem.durationMs) }
     val genreBadge = remember(activeItem.groupTitle) { CinemaDisplayHelper.cleanCategoryLabel(activeItem.groupTitle) }
-    val glowColor by animateColorAsState(
+    val glowColorState = animateColorAsState(
         targetValue = CinemaDisplayHelper.heroDominantGlowColor("${activeItem.id}_${cleanedTitle.displayTitle}"),
-        animationSpec = tween(700),
+        animationSpec = tween(520, easing = NetflixSmoothMotion.CinemaEasing),
         label = "hero_dominant_glow"
     )
 
@@ -293,21 +296,24 @@ fun CinemaHeroStage(
             .background(ObsidianBlack)
             .testTag("cinema_hero_stage")
     ) {
-        // 1. Dominant-color wide atmospheric radial glow fading into #0A0A0F
-        Box(
+        // 1. Dominant-color wide atmospheric radial glow fading into #0A0A0F (read at draw time to avoid recomposition)
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            glowColor.copy(alpha = 0.42f),
-                            glowColor.copy(alpha = 0.16f),
-                            ObsidianBlack
-                        ),
-                        center = Offset(0.75f * 1400f, 0.25f * 700f),
-                        radius = 1200f
+                .drawBehind {
+                    val glow = glowColorState.value
+                    drawRect(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                glow.copy(alpha = 0.42f),
+                                glow.copy(alpha = 0.16f),
+                                ObsidianBlack
+                            ),
+                            center = Offset(size.width * 0.74f, size.height * 0.28f),
+                            radius = size.maxDimension * 0.85f
+                        )
                     )
-                )
+                }
         )
 
         // 2. Featured backdrop crossfade
@@ -345,29 +351,12 @@ fun CinemaHeroStage(
             }
         }
 
-        // 3. Soft dominant glow veil tinted to featured movie
-        Box(
+        // 3. Combined glow veil + horizontal contrast scrim + top/bottom seamless melt into #0A0A0F
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to glowColor.copy(alpha = 0.28f),
-                            0.55f to Color.Transparent,
-                            1.0f to ObsidianBlack.copy(alpha = 0.35f)
-                        ),
-                        center = Offset(980f, 180f),
-                        radius = 960f
-                    )
-                )
-        )
-
-        // 4. High-contrast left-to-right scrim for crisp left-aligned typography
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
+                .drawWithCache {
+                    val horizontalScrim = Brush.horizontalGradient(
                         colorStops = arrayOf(
                             0.0f to ObsidianBlack.copy(alpha = 0.96f),
                             0.36f to ObsidianBlack.copy(alpha = 0.86f),
@@ -375,15 +364,7 @@ fun CinemaHeroStage(
                             1.0f to Color.Transparent
                         )
                     )
-                )
-        )
-
-        // 5. Top & bottom seamless melt into #0A0A0F
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
+                    val verticalScrim = Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to ObsidianBlack.copy(alpha = 0.65f),
                             0.22f to Color.Transparent,
@@ -392,7 +373,23 @@ fun CinemaHeroStage(
                             1.0f to ObsidianBlack
                         )
                     )
-                )
+                    onDrawBehind {
+                        val glow = glowColorState.value
+                        drawRect(
+                            Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to glow.copy(alpha = 0.28f),
+                                    0.55f to Color.Transparent,
+                                    1.0f to ObsidianBlack.copy(alpha = 0.35f)
+                                ),
+                                center = Offset(size.width * 0.72f, size.height * 0.26f),
+                                radius = size.maxDimension * 0.72f
+                            )
+                        )
+                        drawRect(horizontalScrim)
+                        drawRect(verticalScrim)
+                    }
+                }
         )
 
         // 6. Left-aligned editorial content block
@@ -664,28 +661,37 @@ private fun CinemaHeroActionButton(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.06f else 1f,
         animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "cinema_hero_btn_scale"
     )
+    val ringColor = if (isPrimary) PureWhite else NetflixCrimson
 
     Box(
         modifier = modifier
             .zIndex(if (focused) 3f else 0f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
-            .then(
+            .drawWithContent {
+                drawContent()
                 if (focused) {
-                    Modifier
-                        .border(2.dp, if (isPrimary) PureWhite else NetflixCrimson, RoundedCornerShape(10.dp))
-                        .padding(2.dp)
-                } else {
-                    Modifier
+                    val strokePx = 2.dp.toPx()
+                    drawRoundRect(
+                        color = ringColor,
+                        topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width + 4.dp.toPx(),
+                            size.height + 4.dp.toPx()
+                        ),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                        style = Stroke(width = strokePx)
+                    )
                 }
-            )
+            }
     ) {
         Surface(
             onClick = onClick,
@@ -754,7 +760,7 @@ fun CinemaCategoryFilterBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                item(key = "all_categories_pill") {
+                item(key = "all_categories_pill", contentType = "category_pill") {
                     CinemaCategoryPill(
                         label = "All",
                         selected = selectedCategory == null,
@@ -791,7 +797,7 @@ fun CinemaCategoryFilterBar(
 
         // Far-right visually separated ghost/outlined Manage Groups button
         var manageFocused by remember { mutableStateOf(false) }
-        val manageScale by animateFloatAsState(
+        val manageScaleState = animateFloatAsState(
             targetValue = if (manageFocused) 1.05f else 1f,
             animationSpec = NetflixSmoothMotion.bounceSpring(),
             label = "manage_groups_scale"
@@ -811,8 +817,9 @@ fun CinemaCategoryFilterBar(
             modifier = Modifier
                 .height(48.dp)
                 .graphicsLayer {
-                    scaleX = manageScale
-                    scaleY = manageScale
+                    val s = manageScaleState.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .onFocusChanged { manageFocused = it.isFocused }
                 .testTag("manage_groups_button")
@@ -849,7 +856,7 @@ private fun CinemaCategoryPill(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.05f else 1f,
         animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "cat_pill_scale"
@@ -874,8 +881,9 @@ private fun CinemaCategoryPill(
         modifier = modifier
             .height(48.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .onFocusChanged { focused = it.isFocused }
     ) {
@@ -1008,10 +1016,20 @@ fun CinemaPosterImage(
             )
         }
 
-        if (isLoading) {
-            ShimmerBox(
-                shape = RoundedCornerShape(0.dp),
-                modifier = Modifier.fillMaxSize()
+        if (isLoading && !isChannelLogoStyle) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val placeholder = Brush.linearGradient(
+                            colors = listOf(
+                                ElevatedCardSurface,
+                                Color(0xFF1E1E2A),
+                                ElevatedCardSurface
+                            )
+                        )
+                        onDrawBehind { drawRect(placeholder) }
+                    }
             )
         }
     }

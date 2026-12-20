@@ -205,7 +205,7 @@ data class AppSettings(
     val pinnedCategories: List<String> = emptyList(),
     val autoPlayNextEpisode: Boolean = true,
     val autoRefreshIntervalHours: Int = 24,
-    val updateRepoSlug: String = "",
+    val updateRepoSlug: String = com.example.data.update.GitAppUpdater.DEFAULT_UPDATE_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val skippedUpdateTag: String = ""
 ) {

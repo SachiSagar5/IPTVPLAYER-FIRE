@@ -1607,6 +1607,15 @@ class ExampleUnitTest {
         assertEquals("app-release.apk", updater.sanitizeApkFileName("../../app-release.apk", "v1.2.0"))
         assertEquals("update_1.2.0.apk", updater.sanitizeApkFileName("badname.zip", "v1.2.0"))
         assertEquals("1.5 MB", updater.formatBytes((1.5 * 1024 * 1024).toLong()))
+
+        assertEquals(
+            "SachiSagar5/IPTVPLAYER-FIRE",
+            updater.parseGitHubRepoSlug(updater.DEFAULT_UPDATE_REPO_URL)
+        )
+        assertEquals(
+            updater.DEFAULT_UPDATE_REPO_SLUG,
+            com.example.data.model.AppSettings().updateRepoSlug
+        )
     }
 
     @Test

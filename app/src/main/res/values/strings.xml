@@ -22,4 +22,6 @@
     <string name="label_enter_pin">Enter 4-Digit Parental PIN</string>
     <string name="error_invalid_pin">Incorrect PIN. Try again.</string>
     <string name="search_placeholder">Search channels, movies, series, or categories...</string>
+    <string name="splash_tagline">LIVE TV  •  MOVIES  •  SERIES</string>
+    <string name="splash_loading_label">Preparing your cinema…</string>
 </resources>

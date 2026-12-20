@@ -734,4 +734,28 @@ class ExampleRobolectricTest {
 
         assertTrue(jioLoginClicked)
     }
+
+    @Test
+    fun `splash screen renders branding and auto dismisses`() {
+        var dismissed = false
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            StreamFlixTheme {
+                com.example.ui.screens.StreamFlixSplashScreen(
+                    autoDismissDelayMs = 1800L,
+                    onReadyToDismiss = { dismissed = true }
+                )
+            }
+        }
+
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.onNodeWithTag("splash_screen").assertExists()
+        composeRule.onNodeWithTag("splash_emblem").assertExists()
+        composeRule.onNodeWithTag("splash_wordmark").assertExists()
+        composeRule.onNodeWithTag("splash_loading_indicator").assertExists()
+        assertFalse(dismissed)
+
+        composeRule.mainClock.advanceTimeBy(1400L)
+        assertTrue(dismissed)
+    }
 }

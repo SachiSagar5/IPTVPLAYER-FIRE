@@ -442,7 +442,7 @@ fun SettingsScreen(
                     value = updateRepoDraft,
                     onValueChange = { updateRepoDraft = it },
                     label = { Text("GitHub Repository (owner/repo or URL)") },
-                    placeholder = { Text("example: myname/my-iptv-app") },
+                    placeholder = { Text(com.example.data.update.GitAppUpdater.DEFAULT_UPDATE_REPO_URL) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = ObsidianBlack,

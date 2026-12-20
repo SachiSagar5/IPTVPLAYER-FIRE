@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
@@ -1178,12 +1179,12 @@ fun MediaPosterCard(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle bottom cinematic scrim for crisp couch-distance legibility
-        Box(
+        // Subtle bottom cinematic scrim cached per card size for zero-allocation scrolling
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
+                .drawWithCache {
+                    val scrim = Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to Color.Transparent,
                             0.48f to Color.Transparent,
@@ -1191,7 +1192,8 @@ fun MediaPosterCard(
                             1.0f to ObsidianBlack.copy(alpha = 0.94f)
                         )
                     )
-                )
+                    onDrawBehind { drawRect(scrim) }
+                }
         )
 
         // Subtle top-left prefix badge (only when a messy IPTV prefix was stripped, e.g. EN / 24/7)

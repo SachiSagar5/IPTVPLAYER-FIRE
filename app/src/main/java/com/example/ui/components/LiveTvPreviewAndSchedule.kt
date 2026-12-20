@@ -54,7 +54,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.jiotv.JioTvMetadata
 import com.example.data.model.MediaItemEntity
 import com.example.ui.theme.ObsidianBlack
@@ -229,11 +231,23 @@ internal fun VistaarRightPreviewPane(
         ) {
             // Subtle atmospheric broadcast backdrop (visible until first live video frame renders)
             if (!isShowingVideoFrame) {
-                if (channel.logoUrl.isNotBlank()) {
-                    SubcomposeAsyncImage(
-                        model = channel.logoUrl,
+                var stageLogoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
+                if (channel.logoUrl.isNotBlank() && !stageLogoFailed) {
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val stageReq = remember(channel.logoUrl) {
+                        ImageRequest.Builder(ctx)
+                            .data(channel.logoUrl)
+                            .size(256, 256)
+                            .precision(Precision.INEXACT)
+                            .allowRgb565(true)
+                            .crossfade(120)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = stageReq,
                         contentDescription = channel.title,
                         contentScale = ContentScale.Fit,
+                        onError = { stageLogoFailed = true },
                         modifier = Modifier
                             .align(Alignment.Center)
                             .fillMaxSize(0.48f)
@@ -413,20 +427,24 @@ internal fun VistaarRightPreviewPane(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(6.dp)
                 ) {
-                    if (channel.logoUrl.isNotBlank()) {
-                        SubcomposeAsyncImage(
-                            model = channel.logoUrl,
+                    var badgeLogoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
+                    if (channel.logoUrl.isNotBlank() && !badgeLogoFailed) {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val badgeReq = remember(channel.logoUrl) {
+                            ImageRequest.Builder(ctx)
+                                .data(channel.logoUrl)
+                                .size(96, 96)
+                                .precision(Precision.INEXACT)
+                                .allowRgb565(true)
+                                .crossfade(120)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = badgeReq,
                             contentDescription = channel.title,
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                            error = {
-                                Icon(
-                                    imageVector = StreamFlixIcons.LiveTv,
-                                    contentDescription = null,
-                                    tint = VistaarTextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            onError = { badgeLogoFailed = true },
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Icon(

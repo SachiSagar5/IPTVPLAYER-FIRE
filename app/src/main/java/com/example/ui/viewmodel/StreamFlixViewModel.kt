@@ -2154,12 +2154,13 @@ class StreamFlixViewModel(application: Application) : AndroidViewModel(applicati
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
             viewModelScope.launch {
-                repository.setUpdateRepoSlug("")
+                val defaultSlug = GitAppUpdater.DEFAULT_UPDATE_REPO_SLUG
+                repository.setUpdateRepoSlug(defaultSlug)
                 repository.setSkippedUpdateTag("")
                 localState.update {
                     it.copy(
                         updateState = AppUpdateState.Idle,
-                        statusMessage = "GitHub update repository cleared."
+                        statusMessage = "Reset update repo to default: $defaultSlug"
                     )
                 }
             }

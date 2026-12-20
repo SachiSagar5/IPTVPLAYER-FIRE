@@ -17,8 +17,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +76,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +116,7 @@ import com.example.ui.screens.ProfileAvatarArtwork
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SeriesDetailScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StreamFlixSplashScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VistaarLiveTab
 import com.example.ui.screens.WhoIsWatchingScreen
@@ -224,6 +228,7 @@ fun StreamFlixApp(
     viewModel: StreamFlixViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val unknownAppsLauncher = rememberLauncherForActivityResult(
@@ -967,6 +972,20 @@ fun StreamFlixApp(
                 onDismiss = viewModel::dismissUpdateDialog
             )
         }
+
+        // First-load Cinematic Splash Screen (runs once per launch while app warms up underneath)
+        AnimatedVisibility(
+            visible = showSplash && uiState.activePlayerItem == null,
+            enter = fadeIn(animationSpec = tween(durationMillis = 150)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 420)) +
+                scaleOut(targetScale = 1.05f, animationSpec = tween(durationMillis = 420)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            StreamFlixSplashScreen(
+                onReadyToDismiss = { showSplash = false },
+                autoDismissDelayMs = 1800L
+            )
+        }
     }
 }
 
@@ -1067,18 +1086,24 @@ private fun NetflixDashboardTopBar(
                     topLinks.forEach { (destination, label) ->
                         val selected = currentDestination == destination
                         var focused by remember { mutableStateOf(false) }
-                        val scale by animateFloatAsState(
+                        val scaleState = animateFloatAsState(
                             targetValue = if (focused) 1.06f else 1f,
                             animationSpec = NetflixSmoothMotion.bounceSpring(),
                             label = "top_nav_scale"
+                        )
+                        val indicatorProgress = animateFloatAsState(
+                            targetValue = if (selected) 1f else 0f,
+                            animationSpec = NetflixSmoothMotion.focusSpring(),
+                            label = "top_nav_indicator"
                         )
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
+                                    val s = scaleState.value
+                                    scaleX = s
+                                    scaleY = s
                                 }
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
@@ -1115,8 +1140,13 @@ private fun NetflixDashboardTopBar(
                             Spacer(modifier = Modifier.height(2.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(if (selected) 16.dp else 0.dp)
+                                    .width(18.dp)
                                     .height(2.dp)
+                                    .graphicsLayer {
+                                        val p = indicatorProgress.value.coerceIn(0f, 1f)
+                                        scaleX = p
+                                        alpha = p
+                                    }
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(NetflixCrimson)
                             )
@@ -1145,7 +1175,7 @@ private fun NetflixDashboardTopBar(
 
             // Circular Profile Avatar Switcher
             var profileFocused by remember { mutableStateOf(false) }
-            val profileScale by animateFloatAsState(
+            val profileScaleState = animateFloatAsState(
                 targetValue = if (profileFocused) 1.12f else 1f,
                 animationSpec = NetflixSmoothMotion.bounceSpring(),
                 label = "top_profile_scale"
@@ -1159,8 +1189,9 @@ private fun NetflixDashboardTopBar(
                 modifier = Modifier
                     .size(34.dp)
                     .graphicsLayer {
-                        scaleX = profileScale
-                        scaleY = profileScale
+                        val s = profileScaleState.value
+                        scaleX = s
+                        scaleY = s
                     }
                     .onFocusChanged { profileFocused = it.isFocused }
                     .onPreviewKeyEvent { keyEvent ->
@@ -1206,7 +1237,7 @@ private fun DashboardTopIconButton(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (focused) 1.14f else 1f,
         animationSpec = NetflixSmoothMotion.bounceSpring(),
         label = "top_icon_scale"
@@ -1230,8 +1261,9 @@ private fun DashboardTopIconButton(
         modifier = modifier
             .size(36.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { keyEvent ->

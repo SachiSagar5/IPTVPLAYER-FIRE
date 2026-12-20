@@ -172,6 +172,12 @@ fun BrowseScreen(
         destination == AppDestination.MOVIES ||
         destination == AppDestination.SERIES
 
+    // On cinema tabs the hero stage is driven by its own switcher/rotation, so avoid
+    // triggering full-screen ViewModel uiState emissions on every D-pad shelf card focus.
+    val notifyCardFocus: (MediaItemEntity) -> Unit = remember(isCinemaTab, onCardFocused) {
+        if (isCinemaTab) ({}) else onCardFocused
+    }
+
     val heroHeight = remember(isWideScreen, screenHeight, destination) {
         if (isWideScreen) {
             when (destination) {
@@ -339,6 +345,13 @@ fun BrowseScreen(
     val homeSeriesGroups = remember(groupedSeries, isCategoryFiltered) {
         if (isCategoryFiltered) groupedSeries else groupedSeries.take(6)
     }
+    val distinctWatchlist = remember(uiState.watchlistItems) {
+        uiState.watchlistItems.distinctBy {
+            if (it.contentType == ContentType.SERIES && it.seriesName.isNotBlank()) "s_${it.seriesName}" else "i_${it.id}"
+        }
+    }
+    val featuredMovies = remember(uiState.movieItems) { uiState.movieItems.take(24) }
+    val featuredSeries = remember(uiState.seriesGroups) { uiState.seriesGroups.take(24) }
 
     val listState = rememberLazyListState()
     val isHeaderScrolled by remember {
@@ -545,7 +558,7 @@ fun BrowseScreen(
                         isItemLocked = isItemLocked,
                         cardWidth = landscapeCardWidth,
                         onChannelClick = { onPlayClick(it) },
-                        onChannelFocused = { onCardFocused(it) },
+                        onChannelFocused = { notifyCardFocus(it) },
                         onToggleFavorite = onToggleFavoriteChannel,
                         onOpenFullGuide = { onNavigateToLiveTab(VistaarLiveTab.ALL) }
                     )
@@ -601,7 +614,7 @@ fun BrowseScreen(
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
                                     scrollCardIntoView(rowScrollScope, favRowState, index)
-                                    onCardFocused(channel)
+                                    notifyCardFocus(channel)
                                 },
                                 onClick = {
                                     lastNavigatedCardKey = cardKey
@@ -658,7 +671,7 @@ fun BrowseScreen(
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
                                     scrollCardIntoView(rowScrollScope, cwRowState, index)
-                                    onCardFocused(item)
+                                    notifyCardFocus(item)
                                 },
                                 onClick = {
                                     lastNavigatedCardKey = cardKey
@@ -673,10 +686,7 @@ fun BrowseScreen(
         }
 
         // My List Swimlane on Home
-        if (destination == AppDestination.HOME && uiState.watchlistItems.isNotEmpty()) {
-            val distinctWatchlist = uiState.watchlistItems.distinctBy {
-                if (it.contentType == ContentType.SERIES && it.seriesName.isNotBlank()) "s_${it.seriesName}" else "i_${it.id}"
-            }
+        if (destination == AppDestination.HOME && distinctWatchlist.isNotEmpty()) {
             item(key = "home_watchlist_lane", contentType = "swimlane") {
                 Column {
                     NetflixSwimlaneHeader(title = "My List", badge = "${distinctWatchlist.size}")
@@ -695,7 +705,7 @@ fun BrowseScreen(
                                 showProgress = item.hasResumePosition,
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
-                                    onCardFocused(item)
+                                    notifyCardFocus(item)
                                 },
                                 onClick = {
                                     lastNavigatedCardKey = cardKey
@@ -726,7 +736,7 @@ fun BrowseScreen(
                         },
                         onItemFocused = { channel ->
                             lastNavigatedCardKey = "top10_${channel.id}"
-                            onCardFocused(channel)
+                            notifyCardFocus(channel)
                         },
                         cardModifier = { channel ->
                             val cardRequester = rememberRegisteredFocusRequester("top10_${channel.id}", cardFocusRegistry)
@@ -739,10 +749,9 @@ fun BrowseScreen(
 
         // Featured Movies Swimlane near the top of Home so Movies are never buried under Live TV rows
         if (destination == AppDestination.HOME &&
-            uiState.movieItems.isNotEmpty() &&
+            featuredMovies.isNotEmpty() &&
             uiState.selectedCategoryFilter == null
         ) {
-            val featuredMovies = uiState.movieItems.take(24)
             item(key = "home_featured_movies", contentType = "swimlane") {
                 val featMoviesRowState = rememberLazyListState()
                 Column {
@@ -777,7 +786,7 @@ fun BrowseScreen(
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
                                     scrollCardIntoView(rowScrollScope, featMoviesRowState, index)
-                                    onCardFocused(movie)
+                                    notifyCardFocus(movie)
                                 },
                                 onClick = {
                                     lastNavigatedCardKey = cardKey
@@ -793,10 +802,9 @@ fun BrowseScreen(
 
         // Featured Series Swimlane near the top of Home so Series are immediately discoverable on TV
         if (destination == AppDestination.HOME &&
-            uiState.seriesGroups.isNotEmpty() &&
+            featuredSeries.isNotEmpty() &&
             uiState.selectedCategoryFilter == null
         ) {
-            val featuredSeries = uiState.seriesGroups.take(24)
             item(key = "home_featured_series", contentType = "swimlane") {
                 val featSeriesRowState = rememberLazyListState()
                 Column {
@@ -835,7 +843,7 @@ fun BrowseScreen(
                                 onFocused = {
                                     lastNavigatedCardKey = cardKey
                                     scrollCardIntoView(rowScrollScope, featSeriesRowState, index)
-                                    onCardFocused(primaryEp)
+                                    notifyCardFocus(primaryEp)
                                 },
                                 onClick = {
                                     lastNavigatedCardKey = cardKey
@@ -884,7 +892,7 @@ fun BrowseScreen(
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
                                         scrollCardIntoView(rowScrollScope, rowState, index)
-                                        onCardFocused(channel)
+                                        notifyCardFocus(channel)
                                     },
                                     onClick = {
                                         lastNavigatedCardKey = cardKey
@@ -944,7 +952,7 @@ fun BrowseScreen(
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
                                         scrollCardIntoView(rowScrollScope, rowState, index)
-                                        onCardFocused(movie)
+                                        notifyCardFocus(movie)
                                     },
                                     onClick = {
                                         lastNavigatedCardKey = cardKey
@@ -1003,7 +1011,7 @@ fun BrowseScreen(
                                     onFocused = {
                                         lastNavigatedCardKey = cardKey
                                         scrollCardIntoView(rowScrollScope, rowState, index)
-                                        onCardFocused(primaryEp)
+                                        notifyCardFocus(primaryEp)
                                     },
                                     onClick = {
                                         lastNavigatedCardKey = cardKey
@@ -1028,19 +1036,21 @@ fun BrowseScreen(
     }
 }
 
+private val activeRowScrollJobs = java.util.WeakHashMap<LazyListState, kotlinx.coroutines.Job>()
+
 private fun scrollCardIntoView(
     scope: CoroutineScope,
     listState: LazyListState,
     index: Int
 ) {
-    val visible = listState.layoutInfo.visibleItemsInfo
-    val info = visible.firstOrNull { it.index == index }
-    val viewportEnd = listState.layoutInfo.viewportEndOffset
+    val layoutInfo = listState.layoutInfo
+    val info = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
     val isPartiallyClipped = info == null ||
-        info.offset < listState.layoutInfo.viewportStartOffset ||
-        (info.offset + info.size) > viewportEnd
+        info.offset < layoutInfo.viewportStartOffset ||
+        (info.offset + info.size) > layoutInfo.viewportEndOffset
     if (isPartiallyClipped) {
-        scope.launch {
+        activeRowScrollJobs[listState]?.cancel()
+        activeRowScrollJobs[listState] = scope.launch {
             runCatching { listState.animateScrollToItem(index) }
         }
     }
